@@ -25,7 +25,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Any, Tuple, Optional
 import base64
+import copy
+import fnmatch
 import re
+import shlex
 
 # Windows consoles default to a legacy code page where the box-drawing
 # characters below cannot be encoded and print() raises UnicodeEncodeError.
@@ -285,13 +288,91 @@ LOGO=kali-linux"""
     
     def get_file_path(self, path: str) -> List[str]:
         """Divide un path en sus componentes"""
-        if path.startswith('/'):
-            path = path[1:]
-        if path.endswith('/'):
-            path = path[:-1]
-        if path == '':
-            return ['']
-        return path.split('/')
+        normalized = self.normalize(path)
+        return normalized.strip('/').split('/') if normalized != '/' else ['']
+
+    # ------------------------------------------------------------------
+    # Utilidades de resolución de rutas sobre el árbol en memoria
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def is_directory(node: Any) -> bool:
+        """Un directorio es un dict sin ``type`` file/device."""
+        return isinstance(node, dict) and node.get('type') not in ('file', 'device')
+
+    @staticmethod
+    def is_file(node: Any) -> bool:
+        return isinstance(node, dict) and node.get('type') == 'file'
+
+    def normalize(self, path: str) -> str:
+        """Convierte cualquier ruta en una absoluta y sin ``.``/``..``."""
+        path = (path or '').strip()
+        if path in ('', '~'):
+            return '/root' if path == '~' else self.current_dir
+        if path.startswith('~/'):
+            path = '/root/' + path[2:]
+        if not path.startswith('/'):
+            path = self.current_dir.rstrip('/') + '/' + path
+        parts: List[str] = []
+        for part in path.split('/'):
+            if part in ('', '.'):
+                continue
+            if part == '..':
+                if parts:
+                    parts.pop()
+                continue
+            parts.append(part)
+        return '/' + '/'.join(parts)
+
+    def get_node(self, path: str) -> Optional[Any]:
+        """Devuelve el nodo de una ruta o ``None`` si no existe."""
+        node: Any = self.root
+        for part in self.normalize(path).strip('/').split('/'):
+            if part == '':
+                continue
+            if not self.is_directory(node) or part not in node:
+                return None
+            node = node[part]
+        return node
+
+    def get_parent(self, path: str) -> Tuple[Optional[Dict], str]:
+        """Devuelve (directorio padre, nombre) o (None, nombre)."""
+        normalized = self.normalize(path)
+        name = normalized.rsplit('/', 1)[-1]
+        parent_path = normalized.rsplit('/', 1)[0] or '/'
+        parent = self.get_node(parent_path)
+        if not name or not self.is_directory(parent):
+            return None, name
+        return parent, name
+
+    def make_directory(self, path: str) -> bool:
+        """Crea un directorio (y sus padres) si no existe."""
+        normalized = self.normalize(path)
+        node: Any = self.root
+        for part in normalized.strip('/').split('/'):
+            if part == '':
+                continue
+            if not self.is_directory(node):
+                return False
+            if part not in node:
+                node[part] = {}
+            node = node[part]
+        return True
+
+    def walk(self, path: str):
+        """Recorre recursivamente un directorio y devuelve (ruta, nodo)."""
+        start = self.normalize(path)
+        node = self.get_node(start)
+        if not self.is_directory(node):
+            return
+        for name in sorted(node):
+            child = node[name]
+            if not isinstance(child, dict):
+                continue
+            child_path = start.rstrip('/') + '/' + name
+            yield child_path, child
+            if self.is_directory(child):
+                yield from self.walk(child_path)
 
 
 class KaliLinuxVM:
@@ -302,8 +383,8 @@ class KaliLinuxVM:
         self.processes = self._initialize_processes()
         self.network_interfaces = self._initialize_network()
         self.users = {
-            'root': {'password': 'toor', 'uid': 0, 'gid': 0},
-            'kali': {'password': 'kali', 'uid': 1000, 'gid': 1000},
+            'root': {'password': 'toor', 'uid': 0, 'gid': 0, 'home': '/root'},
+            'kali': {'password': 'kali', 'uid': 1000, 'gid': 1000, 'home': '/home/kali'},
         }
         self.current_user = 'root'
         self.logged_in = False
@@ -470,7 +551,6 @@ class CommandInterpreter:
             'netstat': self.cmd_netstat,
             'ss': self.cmd_ss,
             'ps': self.cmd_ps,
-            'ps aux': self.cmd_ps_aux,
             'top': self.cmd_top,
             'uname': self.cmd_uname,
             'hostname': self.cmd_hostname,
@@ -545,10 +625,8 @@ class CommandInterpreter:
             'setuid': self.cmd_setuid,
             'chmod': self.cmd_chmod,
             'chown': self.cmd_chown,
-            'whoami': self.cmd_whoami,
             'id': self.cmd_id,
             'groups': self.cmd_groups,
-            'sudo -l': self.cmd_sudo_l,
             'env': self.cmd_env,
             'export': self.cmd_export,
             'unset': self.cmd_unset,
@@ -578,10 +656,15 @@ class CommandInterpreter:
         # Agregar a historial
         self.vm.command_history.append(command_line)
         
-        # Dividir el comando
-        parts = command_line.split()
+        # shlex respeta las comillas: echo "hola mundo" llega como un argumento.
+        try:
+            parts = shlex.split(command_line)
+        except ValueError as exc:
+            return f"bash: error de sintaxis: {exc}"
+        if not parts:
+            return ''
         command = parts[0].lower()
-        args = parts[1:] if len(parts) > 1 else []
+        args = parts[1:]
         
         # Buscar el comando
         if command in self.built_in_commands:
@@ -677,62 +760,123 @@ UTILITARIOS:
         return self.vm.filesystem.current_dir
     
     def cmd_cd(self, args: List[str]) -> str:
-        """Cambia de directorio"""
+        """Cambia de directorio solo si el destino existe."""
+        fs = self.vm.filesystem
+        if len(args) > 1:
+            return "bash: cd: demasiados argumentos"
         if not args:
-            self.vm.filesystem.current_dir = '/root'
-            return ''
-        
-        path = args[0]
-        if path == '/':
-            self.vm.filesystem.current_dir = '/'
-        elif path == '..':
-            parts = self.vm.filesystem.current_dir.split('/')
-            if len(parts) > 2:
-                self.vm.filesystem.current_dir = '/'.join(parts[:-1])
-            else:
-                self.vm.filesystem.current_dir = '/'
+            target = '/root'
+        elif args[0] == '-':
+            target = self.vm.environment_vars.get('OLDPWD', '/')
         else:
-            if not path.startswith('/'):
-                if self.vm.filesystem.current_dir == '/':
-                    path = '/' + path
-                else:
-                    path = self.vm.filesystem.current_dir + '/' + path
-            self.vm.filesystem.current_dir = path
-        
+            target = args[0]
+
+        node = fs.get_node(target)
+        if node is None:
+            return f"bash: cd: {target}: No such file or directory"
+        if not fs.is_directory(node):
+            return f"bash: cd: {target}: Not a directory"
+
+        previous = fs.current_dir
+        fs.current_dir = fs.normalize(target)
+        self.vm.environment_vars['OLDPWD'] = previous
+        self.vm.environment_vars['PWD'] = fs.current_dir
         return ''
     
     def cmd_ls(self, args: List[str]) -> str:
-        """Lista archivos y directorios"""
-        path = args[0] if args else self.vm.filesystem.current_dir
-        
-        output = f"\n{'ARCHIVO/DIRECTORIO':<30} {'TIPO':<15} {'PERMISOS':<10} {'TAMAÑO':<10}\n"
-        output += "─" * 70 + "\n"
-        
-        dirs = ['..', 'bin', 'etc', 'home', 'usr', 'var', 'root', 'opt']
-        for d in dirs:
-            output += f"{d:<30} {'dir':<15} {'drwxr-xr-x':<10} {'4096':<10}\n"
-        
-        return output
+        """Lista el contenido real del sistema de archivos virtual."""
+        fs = self.vm.filesystem
+        flags = [arg for arg in args if arg.startswith('-')]
+        targets = [arg for arg in args if not arg.startswith('-')]
+        long_format = any('l' in flag for flag in flags)
+        show_all = any('a' in flag for flag in flags)
+        if not targets:
+            targets = [fs.current_dir]
+
+        blocks: List[str] = []
+        for target in targets:
+            node = fs.get_node(target)
+            if node is None:
+                blocks.append(f"ls: no se puede acceder a '{target}': No such file or directory")
+                continue
+
+            if fs.is_file(node):
+                entries = [(fs.normalize(target).rsplit('/', 1)[-1], node)]
+            else:
+                entries = sorted(
+                    (name, child) for name, child in node.items() if isinstance(child, dict)
+                )
+            if not show_all:
+                entries = [(name, child) for name, child in entries if not name.startswith('.')]
+
+            lines: List[str] = []
+            if len(targets) > 1:
+                lines.append(f"{target}:")
+            if long_format:
+                lines.append(f"{'ARCHIVO/DIRECTORIO':<30} {'TIPO':<12} {'PERMISOS':<10} {'TAMAÑO':<10}")
+                lines.append("─" * 66)
+                for name, child in entries:
+                    if fs.is_directory(child):
+                        kind, permissions, size = 'dir', 'drwxr-xr-x', '4096'
+                    else:
+                        kind = child.get('type', 'file')
+                        permissions = str(child.get('permissions', '644'))
+                        size = str(child.get('size', 0))
+                    lines.append(f"{name:<30} {kind:<12} {permissions:<10} {size:<10}")
+            else:
+                lines.append('  '.join(
+                    name + ('/' if fs.is_directory(child) else '') for name, child in entries
+                ))
+            blocks.append('\n'.join(lines))
+
+        return '\n\n'.join(blocks)
     
     def cmd_cat(self, args: List[str]) -> str:
-        """Muestra contenido de archivo"""
+        """Muestra el contenido real de uno o varios archivos."""
         if not args:
             return "uso: cat [archivo]"
-        
-        file_name = args[0]
-        
-        if 'passwd' in file_name:
-            return self.vm.filesystem.root['etc']['passwd']['content']
-        elif 'hosts' in file_name:
-            return self.vm.filesystem.root['etc']['hosts']['content']
-        elif 'os-release' in file_name:
-            return self.vm.filesystem.root['etc']['os-release']['content']
-        else:
-            return f"cat: {file_name}: No such file or directory"
+        fs = self.vm.filesystem
+        parts: List[str] = []
+        for target in args:
+            node = fs.get_node(target)
+            if node is None:
+                parts.append(f"cat: {target}: No such file or directory")
+            elif fs.is_directory(node):
+                parts.append(f"cat: {target}: Is a directory")
+            else:
+                text = str(node.get('content', ''))
+                parts.append(text[:-1] if text.endswith(chr(10)) else text)
+        return '\n'.join(parts)
     
     def cmd_echo(self, args: List[str]) -> str:
-        """Imprime texto"""
+        """Imprime texto y admite redirección ``>`` y ``>>``."""
+        if '>' in args or '>>' in args:
+            append = '>>' in args
+            operator = '>>' if append else '>'
+            index = args.index(operator)
+            text = ' '.join(args[:index])
+            target = args[index + 1] if index + 1 < len(args) else ''
+            if not target:
+                return "bash: error de sintaxis cerca del token inesperado `newline'"
+            return self._write_file(target, text, append)
         return ' '.join(args)
+
+    def _write_file(self, path: str, text: str, append: bool = False) -> str:
+        """Escribe texto en un archivo del sistema virtual."""
+        fs = self.vm.filesystem
+        parent, name = fs.get_parent(path)
+        if parent is None:
+            return f"bash: {path}: No such file or directory"
+        node = parent.get(name)
+        if node is not None and fs.is_directory(node):
+            return f"bash: {path}: Is a directory"
+        if node is None:
+            node = {'type': 'file', 'size': 0, 'permissions': '644', 'content': ''}
+            parent[name] = node
+        content = (node.get('content', '') if append else '') + text + '\n'
+        node['content'] = content
+        node['size'] = len(content.encode('utf-8'))
+        return ''
     
     def cmd_clear(self, args: List[str]) -> str:
         """Limpia la pantalla"""
@@ -814,9 +958,10 @@ UTILITARIOS:
             return "uso: ping [host]"
         
         host = args[0]
-        output = f"\nPING {host} ({self._simulate_ip()}) 56(84) bytes of data.\n"
+        address = self._simulate_ip()
+        output = f"\nPING {host} ({address}) 56(84) bytes of data.\n"
         for i in range(4):
-            output += f"64 bytes from {self._simulate_ip()}: icmp_seq={i+1} ttl={random.randint(50,64)} time={random.randint(1,100)}ms\n"
+            output += f"64 bytes from {address}: icmp_seq={i+1} ttl={random.randint(50,64)} time={random.randint(1,100)}ms\n"
         output += f"\n--- {host} statistics ---\n"
         output += f"4 packets transmitted, 4 received, 0% packet loss, time {random.randint(100,500)}ms\n"
         return output
@@ -983,10 +1128,12 @@ UTILITARIOS:
             return f"{user} adm cdrom sudo dip plugdev lpadmin sambashare"
     
     def cmd_sudo(self, args: List[str]) -> str:
-        """Ejecutar como superusuario"""
+        """Ejecuta un comando como superusuario."""
         if not args:
-            return "uso: sudo [comando]"
-        return f"[sudo] ejecutando: {' '.join(args)}"
+            return "uso: sudo [-l] [comando]"
+        if args[0] in ('-l', '--list'):
+            return self.cmd_sudo_l([])
+        return self.execute_command(' '.join(shlex.quote(arg) for arg in args))
     
     def cmd_sudo_l(self, args: List[str]) -> str:
         """Lista lo que puede ejecutar con sudo"""
@@ -998,17 +1145,30 @@ UTILITARIOS:
         return output
     
     def cmd_su(self, args: List[str]) -> str:
-        """Cambiar usuario"""
-        if not args:
-            return "Ingresa contraseña para root:"
-        user = args[0]
-        if user in self.vm.users:
-            self.vm.current_user = user
-            return f"Cambiado a usuario {user}"
-        return f"Usuario {user} no existe"
+        """Cambia de usuario y ajusta HOME, USER y el directorio actual."""
+        user = args[0] if args else 'root'
+        record = self.vm.users.get(user)
+        if record is None:
+            return f"su: el usuario {user} no existe"
+
+        home = record.get('home', '/' + user)
+        self.vm.current_user = user
+        self.vm.filesystem.current_user = user
+        self.vm.filesystem.current_dir = home
+        self.vm.environment_vars.update({
+            'HOME': home,
+            'USER': user,
+            'LOGNAME': user,
+            'UID': str(record['uid']),
+            'PWD': home,
+        })
+        return ''
     
     def cmd_ps(self, args: List[str]) -> str:
-        """Procesos en ejecución"""
+        """Procesos en ejecución (con soporte para ``ps aux``)."""
+        flags = ''.join(arg.lstrip('-') for arg in args)
+        if 'aux' in flags or {'a', 'u', 'x'} <= set(flags):
+            return self.cmd_ps_aux([])
         output = "\n  PID TTY      STAT   TIME COMMAND\n"
         for process, info in self.vm.processes.items():
             output += f"{info['pid']:<6} pts/0   {info['status']:<6} 0:00 {process}\n"
@@ -1042,55 +1202,197 @@ UTILITARIOS:
     # ==================== COMANDOS DE ARCHIVO ====================
     
     def cmd_mkdir(self, args: List[str]) -> str:
-        """Crea directorio"""
-        if not args:
-            return "uso: mkdir [directorio]"
-        return f"Directorio '{args[0]}' creado"
+        """Crea directorios reales en el sistema virtual."""
+        fs = self.vm.filesystem
+        flags = [arg for arg in args if arg.startswith('-')]
+        targets = [arg for arg in args if not arg.startswith('-')]
+        if not targets:
+            return "uso: mkdir [-p] [directorio]"
+        parents = any('p' in flag for flag in flags)
+
+        errors: List[str] = []
+        for target in targets:
+            if parents:
+                if not fs.make_directory(target):
+                    errors.append(f"mkdir: no se puede crear '{target}': No such file or directory")
+                continue
+            parent, name = fs.get_parent(target)
+            if parent is None:
+                errors.append(f"mkdir: no se puede crear '{target}': No such file or directory")
+            elif name in parent:
+                errors.append(f"mkdir: no se puede crear '{target}': File exists")
+            else:
+                parent[name] = {}
+        return '\n'.join(errors)
     
     def cmd_touch(self, args: List[str]) -> str:
-        """Crea archivo vacío"""
+        """Crea el archivo si no existe (sin borrar su contenido)."""
+        fs = self.vm.filesystem
         if not args:
             return "uso: touch [archivo]"
-        return ""
+        errors: List[str] = []
+        for target in args:
+            parent, name = fs.get_parent(target)
+            if parent is None:
+                errors.append(f"touch: no se puede crear '{target}': No such file or directory")
+            elif name not in parent:
+                parent[name] = {'type': 'file', 'size': 0, 'permissions': '644', 'content': ''}
+        return '\n'.join(errors)
     
     def cmd_rm(self, args: List[str]) -> str:
-        """Elimina archivo"""
-        if not args:
-            return "uso: rm [archivo]"
-        return ""
+        """Elimina archivos y, con ``-r``, directorios completos."""
+        fs = self.vm.filesystem
+        flags = [arg for arg in args if arg.startswith('-')]
+        targets = [arg for arg in args if not arg.startswith('-')]
+        if not targets:
+            return "uso: rm [-r] [-f] [archivo]"
+        recursive = any('r' in flag for flag in flags)
+        force = any('f' in flag for flag in flags)
+        errors: List[str] = []
+
+        for target in targets:
+            parent, name = fs.get_parent(target)
+            if parent is None or name not in parent:
+                if not force:
+                    errors.append(f"rm: no se puede borrar '{target}': No such file or directory")
+                continue
+            node = parent[name]
+            if fs.is_directory(node) and not recursive:
+                errors.append(f"rm: no se puede borrar '{target}': Is a directory")
+                continue
+            del parent[name]
+        return '\n'.join(errors)
     
     def cmd_cp(self, args: List[str]) -> str:
-        """Copia archivo"""
-        if len(args) < 2:
-            return "uso: cp [origen] [destino]"
-        return ""
+        """Copia archivos o, con ``-r``, directorios completos."""
+        fs = self.vm.filesystem
+        flags = [arg for arg in args if arg.startswith('-')]
+        rest = [arg for arg in args if not arg.startswith('-')]
+        if len(rest) < 2:
+            return "uso: cp [-r] [origen] [destino]"
+        recursive = any('r' in flag for flag in flags)
+
+        errors: List[str] = []
+        for source in rest[:-1]:
+            node = fs.get_node(source)
+            if node is None:
+                errors.append(f"cp: no se puede acceder a '{source}': No such file or directory")
+                continue
+            if fs.is_directory(node) and not recursive:
+                errors.append(f"cp: -r no especificado; omitiendo el directorio '{source}'")
+                continue
+
+            destination = rest[-1]
+            if fs.is_directory(fs.get_node(destination)):
+                destination = fs.normalize(destination).rstrip('/') + '/' + fs.normalize(source).rsplit('/', 1)[-1]
+            parent, name = fs.get_parent(destination)
+            if parent is None:
+                errors.append(f"cp: no se puede crear '{destination}': No such file or directory")
+                continue
+            parent[name] = copy.deepcopy(node)
+        return '\n'.join(errors)
     
     def cmd_mv(self, args: List[str]) -> str:
-        """Mueve/renombra archivo"""
+        """Mueve o renombra archivos y directorios."""
+        fs = self.vm.filesystem
         if len(args) < 2:
             return "uso: mv [origen] [destino]"
-        return ""
+        errors: List[str] = []
+
+        for source in args[:-1]:
+            source_node = fs.get_parent(source)
+            if source_node[0] is None or source_node[1] not in source_node[0]:
+                errors.append(f"mv: no se puede acceder a '{source}': No such file or directory")
+                continue
+            source_parent, source_name = source_node
+            node = source_parent[source_name]
+
+            destination = args[-1]
+            if fs.is_directory(fs.get_node(destination)):
+                destination = fs.normalize(destination).rstrip('/') + '/' + source_name
+            parent, name = fs.get_parent(destination)
+            if parent is None:
+                errors.append(f"mv: no se puede mover a '{destination}': No such file or directory")
+                continue
+            parent[name] = node
+            del source_parent[source_name]
+        return '\n'.join(errors)
     
     def cmd_grep(self, args: List[str]) -> str:
-        """Busca patrón en archivos"""
-        if not args:
-            return "uso: grep [patrón] [archivo]"
-        return f"Resultados de búsqueda para '{args[0]}':\nLínea 1: resultados coincidentes\nLínea 2: más resultados"
+        """Busca un patrón en el contenido real de archivos y directorios."""
+        fs = self.vm.filesystem
+        flags = [arg for arg in args if arg.startswith('-')]
+        rest = [arg for arg in args if not arg.startswith('-')]
+        if len(rest) < 2:
+            return "uso: grep [-i] [patrón] [archivo...]"
+        pattern, targets = rest[0], rest[1:]
+        ignore_case = any('i' in flag for flag in flags)
+        needle = pattern.lower() if ignore_case else pattern
+
+        files: List[Tuple[str, Optional[Dict]]] = []
+        for target in targets:
+            node = fs.get_node(target)
+            if node is None:
+                files.append((target, None))
+            elif fs.is_file(node):
+                files.append((fs.normalize(target), node))
+            elif fs.is_directory(node):
+                files.extend(
+                    (path, child) for path, child in fs.walk(target) if fs.is_file(child)
+                )
+
+        show_prefix = len(files) > 1
+        results: List[str] = []
+        for display, node in files:
+            if node is None:
+                results.append(f"grep: {display}: No such file or directory")
+                continue
+            for number, line in enumerate(str(node.get('content', '')).splitlines(), 1):
+                haystack = line.lower() if ignore_case else line
+                if needle in haystack:
+                    results.append(f"{display}:{number}:{line}" if show_prefix else line)
+        return '\n'.join(results)
     
     def cmd_find(self, args: List[str]) -> str:
-        """Busca archivos"""
-        if not args:
-            path = '.'
-        else:
+        """Busca archivos por nombre en el sistema virtual."""
+        fs = self.vm.filesystem
+        path = '.'
+        name_pattern: Optional[str] = None
+        kind: Optional[str] = None
+
+        index = 0
+        if args and not args[0].startswith('-'):
             path = args[0]
-        
-        output = f"\nBuscando en {path}:\n"
-        output += f"{path}/bin/ls\n"
-        output += f"{path}/bin/cat\n"
-        output += f"{path}/etc/passwd\n"
-        output += f"{path}/etc/hosts\n"
-        output += f"{path}/home/kali/file.txt\n"
-        return output
+            index = 1
+        while index < len(args):
+            if args[index] == '-name' and index + 1 < len(args):
+                name_pattern = args[index + 1]
+                index += 2
+            elif args[index] == '-type' and index + 1 < len(args):
+                kind = args[index + 1]
+                index += 2
+            else:
+                index += 1
+
+        base = fs.get_node(path)
+        if base is None:
+            return f"find: '{path}': No such file or directory"
+
+        candidates: List[Tuple[str, Any]] = [(fs.normalize(path), base)]
+        if fs.is_directory(base):
+            candidates.extend(fs.walk(path))
+
+        matches: List[str] = []
+        for candidate_path, node in candidates:
+            name = candidate_path.rsplit('/', 1)[-1]
+            if name_pattern and not fnmatch.fnmatch(name, name_pattern):
+                continue
+            if kind == 'f' and not fs.is_file(node):
+                continue
+            if kind == 'd' and not fs.is_directory(node):
+                continue
+            matches.append(candidate_path)
+        return '\n'.join(matches)
     
     def cmd_locate(self, args: List[str]) -> str:
         """Ubica archivos"""
@@ -1099,10 +1401,22 @@ UTILITARIOS:
         return f"/usr/bin/{args[0]}\n/usr/local/bin/{args[0]}\n/opt/{args[0]}"
     
     def cmd_which(self, args: List[str]) -> str:
-        """Encuentra ubicación de comando"""
+        """Indica si un comando existe y dónde está."""
+        fs = self.vm.filesystem
         if not args:
             return "uso: which [comando]"
-        return f"/usr/bin/{args[0]}"
+        results: List[str] = []
+        for command in args:
+            location = next(
+                (directory for directory in ('/usr/bin', '/bin', '/sbin')
+                 if fs.get_node(f"{directory}/{command}")),
+                None,
+            )
+            if location:
+                results.append(f"{location}/{command}")
+            elif command in self.built_in_commands:
+                results.append(f"{command}: orden interna del shell")
+        return '\n'.join(results)
     
     def cmd_whereis(self, args: List[str]) -> str:
         """Ubica binario, código fuente y manual"""
@@ -1123,16 +1437,37 @@ UTILITARIOS:
         return "Abriendo vim editor..."
     
     def cmd_chmod(self, args: List[str]) -> str:
-        """Cambia permisos de archivo"""
+        """Cambia los permisos de archivos del sistema virtual."""
+        fs = self.vm.filesystem
         if len(args) < 2:
             return "uso: chmod [permisos] [archivo]"
-        return f"Permisos de '{args[1]}' cambiados a {args[0]}"
+        mode = args[0]
+        if not re.fullmatch(r'[0-7]{3,4}', mode):
+            return f"chmod: modo inválido: '{mode}'"
+
+        errors: List[str] = []
+        for target in args[1:]:
+            node = fs.get_node(target)
+            if not isinstance(node, dict) or fs.is_directory(node):
+                errors.append(f"chmod: no se puede acceder a '{target}': No such file or directory")
+                continue
+            node['permissions'] = mode
+        return '\n'.join(errors)
     
     def cmd_chown(self, args: List[str]) -> str:
-        """Cambia propietario de archivo"""
+        """Cambia el propietario registrado de archivos del sistema virtual."""
+        fs = self.vm.filesystem
         if len(args) < 2:
             return "uso: chown [usuario:grupo] [archivo]"
-        return f"Propietario de '{args[1]}' cambiado a {args[0]}"
+        owner = args[0]
+        errors: List[str] = []
+        for target in args[1:]:
+            node = fs.get_node(target)
+            if not isinstance(node, dict) or fs.is_directory(node):
+                errors.append(f"chown: no se puede acceder a '{target}': No such file or directory")
+                continue
+            node['owner'] = owner
+        return '\n'.join(errors)
     
     def cmd_setuid(self, args: List[str]) -> str:
         """Establece bit SETUID"""
@@ -1872,10 +2207,11 @@ msf > """
         return f"Información sobre {args[0]} - Presione 'q' para salir"
     
     def cmd_history(self, args: List[str]) -> str:
-        """Muestra historial de comandos"""
+        """Muestra el historial con numeración absoluta."""
+        start = max(0, len(self.vm.command_history) - 20)
         output = "\n"
-        for i, cmd in enumerate(self.vm.command_history[-20:], 1):
-            output += f"{i:3d}  {cmd}\n"
+        for number, cmd in enumerate(self.vm.command_history[start:], start + 1):
+            output += f"{number:3d}  {cmd}\n"
         return output
     
     def cmd_systemctl(self, args: List[str]) -> str:
@@ -1905,8 +2241,10 @@ msf > """
     
     def _ip_to_cidr(self, netmask: str) -> str:
         """Convierte netmask a CIDR"""
-        parts = netmask.split('.')
-        total_bits = sum(bin(int(part)).count('1') for part in parts)
+        try:
+            total_bits = sum(bin(int(part)).count('1') for part in netmask.split('.'))
+        except ValueError:
+            return '24'
         return str(total_bits)
     
     def _simulate_ip(self) -> str:
