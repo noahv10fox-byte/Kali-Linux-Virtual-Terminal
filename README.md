@@ -22,6 +22,15 @@ On Windows, `python Kali-Linux-Virtual-Terminal` or `py -3`.
 Type `help` for the command list, `tools` for the security tools and `exit` to
 leave. `HELP` in this repository holds the same reference as plain text.
 
+## Tests
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+The suite launches the simulator in a subprocess and checks that it starts,
+answers `help` and `tools`, ignores unknown commands and exits cleanly.
+
 ## Notes
 
 - It is educational: commands print plausible output instead of running
