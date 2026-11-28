@@ -1,25 +1,30 @@
-# Kali-Linux-Virtual-Terminal
- KALI LINUX VIRTUAL MACHINE SIMULATOR                                                                                                      
-KALI LINUX VIRTUAL MACHINE SIMULATOR ║
-║ ║
-║ A complete simulation of a Kali Linux virtual machine with ║
-║ security, penetration testing, and vulnerability analysis tools ║
-║ ║
-║ Version: 1.0 ║
-║ Author: Ciberespai Team ║
-║ Year: 2026 ║
+# Kali Linux Virtual Terminal
 
-                                                                                
-         KALI LINUX VIRTUAL MACHINE SIMULATOR v3.0                       
-                                                                                
-        Welcome to the Penetration Testing & Security Platform                 
-        Powered by Ciberespai Research Team | 2026                              
-                                                                               
-        Type 'help' for available commands                                     
-        Type 'tools' to see all security tools                                 
-        Type 'exit' to quit     
-        in evolution
+A terminal simulator written in Python that imitates a Kali Linux session: a
+virtual file system, a shell and a catalogue of security tools. It runs
+offline, needs only the standard library and never touches the real system:
+every command works on in-memory state.
 
-Made by Ciberespai
+## Requirements
 
+Python 3.8 or newer. No packages to install.
 
+## Run
+
+```sh
+python3 Kali-Linux-Virtual-Terminal
+```
+
+On Windows, `python Kali-Linux-Virtual-Terminal` or `py -3`.
+
+## Commands
+
+Type `help` for the command list, `tools` for the security tools and `exit` to
+leave. `HELP` in this repository holds the same reference as plain text.
+
+## Notes
+
+- It is educational: commands print plausible output instead of running
+  anything.
+- Output uses box-drawing characters; on a console that cannot render them they
+  are replaced instead of crashing the program.

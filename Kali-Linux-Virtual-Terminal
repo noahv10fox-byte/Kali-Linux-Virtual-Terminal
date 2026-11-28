@@ -27,6 +27,13 @@ from typing import Dict, List, Any, Tuple, Optional
 import base64
 import re
 
+# Windows consoles default to a legacy code page where the box-drawing
+# characters below cannot be encoded and print() raises UnicodeEncodeError.
+# Write UTF-8 and replace anything the terminal cannot render.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 
 class VirtualFileSystem:
     """Sistema de archivos virtual para simular Kali Linux"""
