@@ -1307,12 +1307,26 @@ UTILITARIOS:
             source_parent, source_name = source_node
             node = source_parent[source_name]
 
-            destination = args[-1]
-            if fs.is_directory(fs.get_node(destination)):
-                destination = fs.normalize(destination).rstrip('/') + '/' + source_name
-            parent, name = fs.get_parent(destination)
+            source_path = fs.normalize(source)
+            destination_path = fs.normalize(args[-1])
+            if fs.is_directory(fs.get_node(destination_path)):
+                destination_path = fs.normalize(destination_path.rstrip('/') + '/' + source_name)
+
+            # Sin esta comprobación el archivo se copiaba sobre sí mismo y la
+            # línea siguiente lo borraba: mv a.txt a.txt lo hacía desaparecer.
+            if destination_path == source_path:
+                errors.append(f"mv: '{source}' and '{args[-1]}' are the same file")
+                continue
+            if fs.is_directory(node) and destination_path.startswith(source_path + '/'):
+                errors.append(
+                    f"mv: no se puede mover '{source}' a un subdirectorio de sí mismo, "
+                    f"'{destination_path}'"
+                )
+                continue
+
+            parent, name = fs.get_parent(destination_path)
             if parent is None:
-                errors.append(f"mv: no se puede mover a '{destination}': No such file or directory")
+                errors.append(f"mv: no se puede mover a '{destination_path}': No such file or directory")
                 continue
             parent[name] = node
             del source_parent[source_name]

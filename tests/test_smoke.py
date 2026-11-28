@@ -79,6 +79,26 @@ class ShellTests(unittest.TestCase):
         self.assertIn("No such file", self.run_command("cat /root/b.txt"))
         self.assertEqual(self.run_command("cat /root/c.txt"), "datos")
 
+    def test_mv_to_itself_keeps_the_file(self):
+        # Regression: parent[name] = node followed by del source_parent[name]
+        # hit the same slot, so mv a.txt a.txt deleted the file.
+        self.run_command("echo datos > /root/a.txt")
+        message = self.run_command("mv /root/a.txt /root/a.txt")
+        self.assertIn("same file", message)
+        self.assertEqual(self.run_command("cat /root/a.txt"), "datos")
+
+    def test_mv_into_its_own_directory_keeps_the_file(self):
+        self.run_command("echo datos > /root/a.txt")
+        self.assertIn("same file", self.run_command("mv /root/a.txt /root"))
+        self.assertEqual(self.run_command("cat /root/a.txt"), "datos")
+
+    def test_mv_directory_into_itself_is_rejected(self):
+        self.run_command("mkdir -p /root/dir/sub")
+        self.run_command("echo dentro > /root/dir/sub/nota.txt")
+        message = self.run_command("mv /root/dir /root/dir/sub")
+        self.assertIn("subdirectorio", message)
+        self.assertEqual(self.run_command("cat /root/dir/sub/nota.txt"), "dentro")
+
     def test_chmod_changes_permissions(self):
         self.run_command("touch /root/a.txt")
         self.run_command("chmod 600 /root/a.txt")
