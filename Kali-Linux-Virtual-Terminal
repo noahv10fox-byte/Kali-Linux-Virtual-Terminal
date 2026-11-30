@@ -52,6 +52,16 @@ NMAP_VERSIONS = {
     'http-alt': 'Golang net/http server',
 }
 
+SCAN_SERVICE_LABELS = {
+    'ssh': 'SSH',
+    'http': 'HTTP',
+    'https': 'HTTPS',
+    'mysql': 'MySQL',
+    'postgresql': 'PostgreSQL',
+    'http-proxy': 'Tomcat',
+    'http-alt': 'HTTP-alt',
+}
+
 HYDRA_PORTS = {
     'ssh': 22,
     'ftp': 21,
@@ -67,30 +77,35 @@ HYDRA_PORTS = {
 EXPLOITS = {
     'vsftpd_234_backdoor': {
         'cve': 'CVE-2011-2523',
+        'severity': 'CRITICAL',
         'service': 'ftp',
         'port': 21,
         'description': 'Backdoor en vsftpd 2.3.4',
     },
     'ms17_010_eternalblue': {
         'cve': 'CVE-2017-0144',
+        'severity': 'CRITICAL',
         'service': 'smb',
         'port': 445,
         'description': 'Ejecución remota en SMBv1',
     },
     'shellshock': {
         'cve': 'CVE-2014-6271',
+        'severity': 'HIGH',
         'service': 'http',
         'port': 80,
         'description': 'Ejecución remota en Bash vía CGI',
     },
     'log4shell': {
         'cve': 'CVE-2021-44228',
+        'severity': 'CRITICAL',
         'service': 'http',
         'port': 8080,
         'description': 'JNDI injection en Log4j 2',
     },
     'struts2_ognl': {
         'cve': 'CVE-2017-5638',
+        'severity': 'HIGH',
         'service': 'http',
         'port': 8080,
         'description': 'Ejecución remota en Struts 2',
@@ -1727,6 +1742,23 @@ UTILITARIOS:
             index += 1
         return options, host
 
+    def _host_profile(self, host: str) -> Tuple[str, List[int]]:
+        """Dirección y puertos que el modelo asigna a un host.
+
+        Los hosts locales usan los puertos reales de la VM; los remotos
+        derivan su perfil del nombre, así que nmap y vulnerability-scan
+        coinciden para el mismo objetivo.
+        """
+        if host in self.vm.local_addresses():
+            if host in ('localhost', '127.0.0.1', '::1'):
+                return '127.0.0.1', sorted(self.vm.open_ports)
+            address = host if host != 'kali-linux' else self.vm.network_interfaces['eth0']['ip']
+            return address, sorted(self.vm.open_ports)
+        rng = random.Random(host)
+        address = '.'.join(str(rng.randint(1, 254)) for _ in range(4))
+        candidates = [22, 80, 443, 3306, 8080]
+        return address, sorted(rng.sample(candidates, rng.randint(2, len(candidates))))
+
     def cmd_nmap(self, args: List[str]) -> str:
         """Escaneo de puertos coherente con los puertos abiertos de la VM."""
         if not args or args[0] in ('-h', '--help'):
@@ -1743,22 +1775,14 @@ UTILITARIOS:
         if 'ports' in options and not options['ports']:
             return "nmap: puerto inválido en -p"
 
+        address, open_ports = self._host_profile(host)
         if host in self.vm.local_addresses():
             if host in ('localhost', '127.0.0.1', '::1'):
-                address = '127.0.0.1'
                 report = 'localhost (127.0.0.1)'
             else:
-                address = host if host != 'kali-linux' else self.vm.network_interfaces['eth0']['ip']
                 report = f"kali-linux ({address})"
-            open_ports = sorted(self.vm.open_ports)
         else:
-            # Perfil estable por host: el mismo nombre resuelve siempre a la
-            # misma IP y a los mismos puertos, sin depender de random global.
-            rng = random.Random(host)
-            address = '.'.join(str(rng.randint(1, 254)) for _ in range(4))
             report = f"{host} ({address})"
-            candidates = [22, 80, 443, 3306, 8080]
-            open_ports = sorted(rng.sample(candidates, rng.randint(2, len(candidates))))
 
         if 'ports' in options:
             requested = options['ports']
@@ -2442,38 +2466,48 @@ msf > """
         return output
     
     def cmd_scan(self, args: List[str]) -> str:
-        """Realiza un escaneo de seguridad"""
+        """Escaneo de seguridad sobre los puertos y exploits del modelo."""
         if not args:
             return "uso: scan [tipo: full|quick|ports|services|vuln]"
-        
-        scan_type = args[0].lower() if args else "full"
+
+        scan_type = args[0].lower()
+        ports = sorted(self.vm.open_ports)
+        vulnerabilities = [
+            (name, info)
+            for name, info in sorted(self.vm.exploits.items())
+            if info['port'] in ports
+        ]
+
         output = f"\n[*] Iniciando escaneo de tipo: {scan_type}\n"
         output += f"[*] Fecha: {self.cmd_date([])}\n"
-        
+
         if scan_type in ['full', 'ports']:
-            output += f"[+] Escaneando puertos...\n"
-            output += f"    21/tcp   abierto   ftp\n"
-            output += f"    22/tcp   abierto   ssh\n"
-            output += f"    80/tcp   abierto   http\n"
-            output += f"    443/tcp  abierto   https\n"
-            output += f"    3306/tcp abierto   mysql\n"
-        
-        if scan_type in ['full', 'services']:
-            output += f"[+] Detectando servicios...\n"
-            output += f"    FTP: vsftpd 2.3.4\n"
-            output += f"    SSH: OpenSSH 7.4\n"
-            output += f"    HTTP: Apache 2.4.6\n"
-            output += f"    MySQL: 5.7.20\n"
-        
-        if scan_type in ['full', 'vuln']:
-            output += f"[+] Escaneando vulnerabilidades...\n"
-            output += f"    [!] CVE-2019-12345 - Remote Code Execution\n"
-            output += f"    [!] CVE-2020-67890 - SQL Injection\n"
-            output += f"    [!] CVE-2021-54321 - Cross-Site Scripting\n"
-        
+            output += "[+] Escaneando puertos...\n"
+            for port in ports:
+                service = NMAP_SERVICES.get(port, 'unknown')
+                output += f"    {f'{port}/tcp':<9} abierto   {service}\n"
+
+        if scan_type in ['full', 'quick', 'services']:
+            output += "[+] Detectando servicios...\n"
+            for port in ports:
+                service = NMAP_SERVICES.get(port, 'unknown')
+                version = NMAP_VERSIONS.get(service)
+                if version:
+                    label = SCAN_SERVICE_LABELS.get(service, service)
+                    output += f"    {label}: {version}\n"
+
+        if scan_type in ['full', 'quick', 'vuln']:
+            output += "[+] Escaneando vulnerabilidades...\n"
+            for name, info in vulnerabilities:
+                output += f"    [!] {info['cve']} - {name}: {info['description']}\n"
+            if vulnerabilities:
+                output += f"    [*] {len(vulnerabilities)} vulnerabilidades encontradas\n"
+            else:
+                output += "    [*] Ninguna vulnerabilidad conocida en los puertos abiertos\n"
+
         output += f"[*] Escaneo completado en {random.randint(1, 60)} segundos\n"
         return output
-    
+
     def cmd_enum(self, args: List[str]) -> str:
         """Enumeración de sistemas"""
         if not args:
@@ -2527,22 +2561,31 @@ msf > """
         return output
     
     def cmd_vulnerability_scan(self, args: List[str]) -> str:
-        """Escaneo de vulnerabilidades avanzado"""
+        """Escaneo de vulnerabilidades sobre el perfil de puertos del modelo."""
         if not args:
             return "uso: vulnerability-scan [target]"
-        
-        output = f"\n[*] Iniciando escaneo de vulnerabilidades\n"
-        output += f"[*] Target: {args[0]}\n"
-        output += f"[*] Profundidad: completa\n"
-        output += f"[+] Vulnerabilidades encontradas: {random.randint(5, 20)}\n"
-        output += f"    [!] CRITICAL: Remote Code Execution\n"
-        output += f"    [!] HIGH: SQL Injection\n"
-        output += f"    [!] HIGH: Cross-Site Scripting\n"
-        output += f"    [!] MEDIUM: Information Disclosure\n"
-        output += f"    [!] MEDIUM: Weak Authentication\n"
-        output += f"[+] Reporte guardado en: /root/reports/scan_report.html\n"
+
+        target = args[0]
+        address, ports = self._host_profile(target)
+        vulnerabilities = [
+            (name, info)
+            for name, info in sorted(self.vm.exploits.items())
+            if info['port'] in ports
+        ]
+
+        output = "\n[*] Iniciando escaneo de vulnerabilidades\n"
+        output += f"[*] Target: {target} ({address})\n"
+        output += "[*] Profundidad: completa\n"
+        output += f"[+] Puertos abiertos analizados: {', '.join(str(port) for port in ports)}\n"
+        output += f"[+] Vulnerabilidades encontradas: {len(vulnerabilities)}\n"
+        for name, info in vulnerabilities:
+            output += f"    [!] {info['severity']}: {info['cve']} - {name} ({info['service']}:{info['port']})\n"
+            output += f"        {info['description']}\n"
+        if not vulnerabilities:
+            output += "    [*] Ninguna vulnerabilidad conocida en los puertos abiertos\n"
+        output += "[+] Reporte guardado en: /root/reports/scan_report.html\n"
         return output
-    
+
     def cmd_wordlist(self, args: List[str]) -> str:
         """Lista las wordlists reales del sistema de archivos virtual."""
         fs = self.vm.filesystem

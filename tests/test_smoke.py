@@ -281,6 +281,48 @@ class SecurityToolTests(unittest.TestCase):
         missing = self.run_command("wpscan --url http://wp.local -P /no-existe.txt")
         self.assertIn("no se encontró el archivo de contraseñas", missing)
 
+    def test_scan_uses_the_model_ports_and_exploits(self):
+        output = self.run_command("scan full")
+        for port in ("22", "80", "443", "3306", "5432", "8080", "8888"):
+            self.assertIn(f"{port}/tcp", output)
+        self.assertNotIn("21/tcp", output)
+        self.assertIn("SSH: OpenSSH 9.4p1", output)
+        self.assertIn("CVE-2014-6271", output)  # shellshock, puerto 80 abierto
+        self.assertIn("CVE-2021-44228", output)  # log4shell, puerto 8080 abierto
+        self.assertNotIn("CVE-2011-2523", output)  # vsftpd, puerto 21 cerrado
+        self.assertNotIn("CVE-2019-12345", output)
+        self.assertIn("3 vulnerabilidades encontradas", output)
+
+    def test_scan_modes_only_run_their_section(self):
+        ports_only = self.run_command("scan ports")
+        self.assertIn("22/tcp", ports_only)
+        self.assertNotIn("Detectando servicios", ports_only)
+        services = self.run_command("scan services")
+        self.assertIn("MySQL: MySQL 8.0.34", services)
+        self.assertNotIn("Escaneando vulnerabilidades", services)
+        vuln = self.run_command("scan vuln")
+        self.assertIn("shellshock", vuln)
+        self.assertNotIn("22/tcp", vuln)
+
+    def test_vulnerability_scan_matches_the_nmap_profile(self):
+        nmap_output = self.run_command("nmap 203.0.113.45")
+        ports = [line.split("/")[0].strip() for line in nmap_output.splitlines() if "/tcp" in line]
+        report = self.run_command("vulnerability-scan 203.0.113.45")
+        self.assertIn("Puertos abiertos analizados: " + ", ".join(ports), report)
+        expected = [
+            info for info in SIMULATOR.EXPLOITS.values() if str(info["port"]) in ports
+        ]
+        self.assertIn(f"Vulnerabilidades encontradas: {len(expected)}", report)
+        for info in expected:
+            self.assertIn(info["cve"], report)
+
+    def test_vulnerability_scan_local_uses_only_open_ports(self):
+        report = self.run_command("vulnerability-scan 127.0.0.1")
+        self.assertIn("Vulnerabilidades encontradas: 3", report)
+        self.assertIn("CVE-2014-6271", report)
+        self.assertNotIn("CVE-2011-2523", report)
+        self.assertNotIn("Remote Code Execution", report)
+
     def test_exploit_only_succeeds_on_open_ports(self):
         success = self.run_command("exploit log4shell")
         self.assertIn("CVE-2021-44228", success)
