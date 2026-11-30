@@ -379,6 +379,22 @@ class SecurityToolTests(unittest.TestCase):
         missing_hashes = self.run_command("crack /no-existe.txt")
         self.assertIn("no se encontró el archivo de hashes", missing_hashes)
 
+    def test_enum_uses_the_model_users_groups_and_processes(self):
+        output = self.run_command("enum 10.10.10.5")
+        self.assertIn("Enumerando: 10.10.10.5", output)
+        self.assertIn("Hostname: kali-linux", output)
+        self.assertIn("6.6.9-amd64", output)
+        self.assertNotIn("Kernel 5.x.x", output)
+        self.assertIn("root (uid=0)", output)
+        self.assertIn("kali (uid=1000)", output)
+        self.assertNotIn("guest", output)
+        self.assertIn("root (gid=0)", output)
+        self.assertIn("kali (gid=1000)", output)
+        self.assertNotIn("wheel", output)
+        for name, process in self.shell.vm.processes.items():
+            self.assertIn(f"[{process['pid']}] {name}", output)
+        self.assertNotIn("[600] apache2", output)
+
     def test_exploit_only_succeeds_on_open_ports(self):
         success = self.run_command("exploit log4shell")
         self.assertIn("CVE-2021-44228", success)

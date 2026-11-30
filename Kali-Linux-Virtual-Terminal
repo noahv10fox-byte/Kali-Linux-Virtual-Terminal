@@ -565,6 +565,7 @@ class KaliLinuxVM:
             'root': {'password': 'toor', 'uid': 0, 'gid': 0, 'home': '/root'},
             'kali': {'password': 'kali', 'uid': 1000, 'gid': 1000, 'home': '/home/kali'},
         }
+        self.groups = {0: 'root', 1000: 'kali'}
         self.current_user = 'root'
         self.logged_in = False
         self.command_history = []
@@ -2518,31 +2519,27 @@ msf > """
         return output
 
     def cmd_enum(self, args: List[str]) -> str:
-        """Enumeración de sistemas"""
+        """Enumeración de sistemas con los datos reales de la VM."""
         if not args:
             return "uso: enum [host]"
-        
+
         output = f"\n[*] Enumerando: {args[0]}\n"
-        output += f"[+] Información del Host:\n"
-        output += f"    OS: Linux (Kernel 5.x.x)\n"
-        output += f"    Hostname: target-system\n"
-        output += f"    Arquitectura: x86_64\n"
-        output += f"[+] Usuarios encontrados:\n"
-        output += f"    root\n"
-        output += f"    admin\n"
-        output += f"    user\n"
-        output += f"    guest\n"
-        output += f"[+] Grupos encontrados:\n"
-        output += f"    root\n"
-        output += f"    wheel\n"
-        output += f"    admin\n"
-        output += f"[+] Procesos en ejecución:\n"
-        output += f"    [1] init\n"
-        output += f"    [500] sshd\n"
-        output += f"    [600] apache2\n"
-        output += f"[+] Enumeración completada\n"
+        output += "[+] Información del Host:\n"
+        output += f"    OS: {self.cmd_uname([])}\n"
+        output += f"    Hostname: {self.cmd_hostname([])}\n"
+        output += "    Arquitectura: x86_64\n"
+        output += "[+] Usuarios encontrados:\n"
+        for user, record in sorted(self.vm.users.items(), key=lambda item: item[1]['uid']):
+            output += f"    {user} (uid={record['uid']})\n"
+        output += "[+] Grupos encontrados:\n"
+        for gid, group in sorted(self.vm.groups.items()):
+            output += f"    {group} (gid={gid})\n"
+        output += "[+] Procesos en ejecución:\n"
+        for name, process in sorted(self.vm.processes.items(), key=lambda item: item[1]['pid']):
+            output += f"    [{process['pid']}] {name}\n"
+        output += "[+] Enumeración completada\n"
         return output
-    
+
     @staticmethod
     def _hash_value(text: str, algorithm: str) -> str:
         """Digest hexadecimal de un texto con el algoritmo indicado."""
