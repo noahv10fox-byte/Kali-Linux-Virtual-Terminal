@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Dict, List, Any, Tuple, Optional
 import copy
 import fnmatch
+import html
 import re
 import shlex
 
@@ -2583,7 +2584,35 @@ msf > """
             output += f"        {info['description']}\n"
         if not vulnerabilities:
             output += "    [*] Ninguna vulnerabilidad conocida en los puertos abiertos\n"
-        output += "[+] Reporte guardado en: /root/reports/scan_report.html\n"
+        rows = ''.join(
+            f"      <tr><td>{info['severity']}</td><td>{info['cve']}</td>"
+            f"<td>{name}</td><td>{info['service']}/{info['port']}</td>"
+            f"<td>{info['description']}</td></tr>\n"
+            for name, info in vulnerabilities
+        ) or '      <tr><td colspan="5">Sin hallazgos</td></tr>\n'
+        open_ports = ', '.join(str(port) for port in ports)
+        report = (
+            "<!DOCTYPE html>\n<html lang=\"es\">\n<head><meta charset=\"utf-8\">"
+            f"<title>Informe de vulnerabilidades - {html.escape(target)}</title></head>\n"
+            "<body>\n"
+            "<h1>Informe de vulnerabilidades</h1>\n"
+            f"<p>Objetivo: {html.escape(target)} ({address})</p>\n"
+            f"<p>Puertos abiertos: {open_ports}</p>\n"
+            f"<p>Hallazgos: {len(vulnerabilities)}</p>\n"
+            "<table border=\"1\">\n"
+            "      <tr><th>Severidad</th><th>CVE</th><th>Exploit</th>"
+            "<th>Servicio</th><th>Descripción</th></tr>\n"
+            f"{rows}"
+            "</table>\n</body>\n</html>"
+        )
+        report_path = '/root/reports/scan_report.html'
+        self.vm.filesystem.make_directory('/root/reports')
+        write_error = self._write_file(report_path, report)
+        if write_error:
+            output += f"[!] No se pudo guardar el reporte: {write_error}\n"
+        else:
+            output += f"[+] Reporte guardado en: {report_path}\n"
+        return output
         return output
 
     def cmd_wordlist(self, args: List[str]) -> str:

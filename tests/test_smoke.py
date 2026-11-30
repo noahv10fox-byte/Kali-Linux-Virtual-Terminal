@@ -323,6 +323,28 @@ class SecurityToolTests(unittest.TestCase):
         self.assertNotIn("CVE-2011-2523", report)
         self.assertNotIn("Remote Code Execution", report)
 
+    def test_vulnerability_scan_writes_the_report_file(self):
+        output = self.run_command("vulnerability-scan 127.0.0.1")
+        self.assertIn("Reporte guardado en: /root/reports/scan_report.html", output)
+        fs = self.shell.vm.filesystem
+        self.assertTrue(fs.is_directory(fs.get_node("/root/reports")))
+        node = fs.get_node("/root/reports/scan_report.html")
+        self.assertIsNotNone(node)
+        self.assertEqual(node["type"], "file")
+        self.assertGreater(node["size"], 0)
+        content = node["content"]
+        self.assertIn("<!DOCTYPE html>", content)
+        self.assertIn("127.0.0.1", content)
+        self.assertIn("Hallazgos: 3", content)
+        self.assertIn("CVE-2014-6271", content)
+        self.assertIn("CVE-2021-44228", content)
+        self.assertNotIn("CVE-2011-2523", content)
+        self.assertIn("scan_report.html", self.run_command("ls /root/reports"))
+        # Volver a escanear sobrescribe el informe en lugar de acumularlo.
+        self.run_command("vulnerability-scan 127.0.0.1")
+        again = fs.get_node("/root/reports/scan_report.html")["content"]
+        self.assertEqual(again.count("<!DOCTYPE html>"), 1)
+
     def test_exploit_only_succeeds_on_open_ports(self):
         success = self.run_command("exploit log4shell")
         self.assertIn("CVE-2021-44228", success)
