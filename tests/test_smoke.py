@@ -6,6 +6,7 @@ módulo en memoria y comprueban el comportamiento del sistema de archivos
 virtual y de los comandos que lo modifican.
 """
 
+import hashlib
 import importlib.util
 import subprocess
 import sys
@@ -344,6 +345,39 @@ class SecurityToolTests(unittest.TestCase):
         self.run_command("vulnerability-scan 127.0.0.1")
         again = fs.get_node("/root/reports/scan_report.html")["content"]
         self.assertEqual(again.count("<!DOCTYPE html>"), 1)
+
+    def test_crack_reads_the_model_shadow_and_rockyou(self):
+        output = self.run_command("crack /etc/shadow")
+        self.assertIn("Usando diccionario: /usr/share/wordlists/rockyou.txt", output)
+        self.assertIn("Tipo de hash: sha512", output)
+        self.assertIn("root: toor", output)
+        self.assertIn("kali: kali", output)
+        self.assertIn("2 de 2 hashes cracked", output)
+
+    def test_crack_matches_real_hashes_against_the_wordlist(self):
+        md5_password = hashlib.md5(b"password").hexdigest()
+        sha256_kali = hashlib.sha256(b"kali").hexdigest()
+        md5_absent = hashlib.md5(b"noestapass").hexdigest()
+        self.run_command(f"echo alice:{md5_password} > /root/hashes.txt")
+        self.run_command(f"echo bob:{sha256_kali} >> /root/hashes.txt")
+        self.run_command(f"echo carol:{md5_absent} >> /root/hashes.txt")
+        output = self.run_command("crack /root/hashes.txt")
+        self.assertIn("alice: password", output)
+        self.assertIn("bob: kali", output)
+        self.assertIn("carol: hash no encontrado", output)
+        self.assertIn("2 de 3 hashes cracked", output)
+
+    def test_crack_uses_the_given_wordlist_and_rejects_missing_files(self):
+        digest = hashlib.md5(b"secreta").hexdigest()
+        self.run_command(f"echo dave:{digest} > /root/otro.txt")
+        self.run_command("echo secreta > /root/lista.txt")
+        found = self.run_command("crack /root/otro.txt -w /root/lista.txt")
+        self.assertIn("dave: secreta", found)
+        self.assertIn("1 de 1 hashes cracked", found)
+        missing_words = self.run_command("crack /root/otro.txt -w /no-existe.txt")
+        self.assertIn("no se encontró el archivo de wordlist", missing_words)
+        missing_hashes = self.run_command("crack /no-existe.txt")
+        self.assertIn("no se encontró el archivo de hashes", missing_hashes)
 
     def test_exploit_only_succeeds_on_open_ports(self):
         success = self.run_command("exploit log4shell")

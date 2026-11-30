@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Dict, List, Any, Tuple, Optional
 import copy
 import fnmatch
+import hashlib
 import html
 import re
 import shlex
@@ -544,6 +545,13 @@ GOBUSTER_STATUS = {
     'wp-login.php': 200,
     '.env': 403,
     '.git': 403,
+}
+
+HASH_FUNCTIONS = {
+    'md5': hashlib.md5,
+    'sha1': hashlib.sha1,
+    'sha256': hashlib.sha256,
+    'sha512': hashlib.sha512,
 }
 
 class KaliLinuxVM:
@@ -2535,21 +2543,103 @@ msf > """
         output += f"[+] Enumeración completada\n"
         return output
     
+    @staticmethod
+    def _hash_value(text: str, algorithm: str) -> str:
+        """Digest hexadecimal de un texto con el algoritmo indicado."""
+        return HASH_FUNCTIONS[algorithm](text.encode('utf-8')).hexdigest()
+
+    @staticmethod
+    def _detect_hash_type(digest: str) -> Optional[str]:
+        """Deduce el algoritmo por la longitud del digest hexadecimal."""
+        if re.fullmatch(r'[0-9a-fA-F]+', digest) is None:
+            return None
+        return {32: 'md5', 40: 'sha1', 64: 'sha256', 128: 'sha512'}.get(len(digest))
+
+    def _parse_crack_args(self, args: List[str]) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Valida el archivo de hashes y resuelve tipo y wordlist."""
+        usage = "uso: crack [archivo_hashes] [tipo] [-w wordlist]"
+        hash_file: Optional[str] = None
+        algorithm: Optional[str] = None
+        wordlist = '/usr/share/wordlists/rockyou.txt'
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token in ('-w', '-t'):
+                if index + 1 >= len(args):
+                    return {}, f"crack: falta el valor de {token}\n{usage}"
+                value = args[index + 1]
+                if token == '-w':
+                    wordlist = value
+                else:
+                    algorithm = value.lower()
+                index += 2
+                continue
+            if hash_file is None:
+                hash_file = token
+            elif algorithm is None and token.lower() in HASH_FUNCTIONS:
+                algorithm = token.lower()
+            index += 1
+        if hash_file is None:
+            return {}, usage
+        if algorithm is not None and algorithm not in HASH_FUNCTIONS:
+            return {}, f"crack: algoritmo no soportado: {algorithm} (usa {', '.join(sorted(HASH_FUNCTIONS))})"
+        return {'file': hash_file, 'algorithm': algorithm, 'wordlist': wordlist}, None
+
     def cmd_crack(self, args: List[str]) -> str:
-        """Cracking de contraseñas/hashes"""
-        if not args:
-            return "uso: crack [archivo_hashes] [tipo: md5|sha1|sha256]"
-        
-        output = f"\n[*] Iniciando cracking de: {args[0]}\n"
-        output += f"[*] Tipo de hash: {args[1] if len(args) > 1 else 'auto'}\n"
-        output += f"[*] Usando diccionario: rockyou.txt\n"
-        output += f"[+] Iniciando intentos...\n"
-        output += f"[+] Hash 1: admin123\n"
-        output += f"[+] Hash 2: password\n"
-        output += f"[+] Hash 3: letmein\n"
-        output += f"[+] {random.randint(3, 10)} hashes cracked\n"
+        """Cracking de hashes reales contra una wordlist virtual."""
+        parsed, error = self._parse_crack_args(args)
+        if error:
+            return error
+        words, error = self._read_wordlist(parsed['wordlist'], 'wordlist', 'crack')
+        if error:
+            return error
+
+        hash_file = parsed['file']
+        algorithm = parsed['algorithm']
+        if self.vm.filesystem.normalize(hash_file) == '/etc/shadow':
+            # El shadow simulado contiene los usuarios reales del modelo.
+            algorithm = algorithm or 'sha512'
+            entries = [
+                (user, self._hash_value(record['password'], algorithm))
+                for user, record in sorted(self.vm.users.items())
+            ]
+        else:
+            lines, error = self._read_wordlist(hash_file, 'hashes', 'crack')
+            if error:
+                return error
+            entries = []
+            for line in lines:
+                if ':' in line:
+                    user, digest = line.split(':', 1)
+                    entries.append((user, digest.strip()))
+                else:
+                    entries.append((None, line.strip()))
+
+        output = f"\n[*] Iniciando cracking de: {hash_file}\n"
+        output += f"[*] Tipo de hash: {algorithm or 'auto'}\n"
+        output += f"[*] Usando diccionario: {parsed['wordlist']} ({len(words)} palabras)\n"
+        output += "[+] Iniciando intentos...\n"
+
+        tables: Dict[str, Dict[str, str]] = {}
+        cracked = 0
+        for position, (user, digest) in enumerate(entries, start=1):
+            label = user or f"Hash {position}"
+            kind = algorithm or self._detect_hash_type(digest)
+            if kind is None:
+                output += f"[-] {label}: algoritmo no reconocido\n"
+                continue
+            if kind not in tables:
+                tables[kind] = {self._hash_value(word, kind): word for word in words}
+            plaintext = tables[kind].get(digest.lower())
+            if plaintext is not None:
+                cracked += 1
+                output += f"[+] {label}: {plaintext}\n"
+            else:
+                output += f"[-] {label}: hash no encontrado\n"
+
+        output += f"[+] {cracked} de {len(entries)} hashes cracked\n"
         return output
-    
+
     def cmd_network_test(self, args: List[str]) -> str:
         """Test de conectividad de red"""
         output = f"\n[*] Realizando tests de conectividad de red\n"
