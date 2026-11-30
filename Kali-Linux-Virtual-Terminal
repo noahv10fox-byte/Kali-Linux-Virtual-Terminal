@@ -494,6 +494,42 @@ LOGO=kali-linux"""
                 yield from self.walk(child_path)
 
 
+GOBUSTER_STATUS = {
+    'admin': 200,
+    'api': 200,
+    'assets': 200,
+    'backup': 301,
+    'backups': 301,
+    'config': 403,
+    'css': 200,
+    'dashboard': 200,
+    'dev': 301,
+    'docs': 200,
+    'images': 200,
+    'img': 200,
+    'index.html': 200,
+    'index.php': 200,
+    'js': 200,
+    'login': 200,
+    'old': 301,
+    'phpmyadmin': 301,
+    'private': 403,
+    'robots.txt': 200,
+    'secret': 403,
+    'server-status': 403,
+    'sitemap.xml': 200,
+    'staging': 301,
+    'test': 200,
+    'upload': 200,
+    'uploads': 301,
+    'v1': 200,
+    'v2': 200,
+    'wp-admin': 302,
+    'wp-login.php': 200,
+    '.env': 403,
+    '.git': 403,
+}
+
 class KaliLinuxVM:
     """Clase principal de la máquina virtual Kali Linux"""
     
@@ -1853,14 +1889,14 @@ msf > """
         output += f"Base de datos        : 'webapp_db'\n"
         return output
     
-    def _read_wordlist(self, path: str, label: str) -> Tuple[List[str], Optional[str]]:
+    def _read_wordlist(self, path: str, label: str, tool: str = 'hydra') -> Tuple[List[str], Optional[str]]:
         """Lee una lista de palabras del sistema de archivos virtual."""
         node = self.vm.filesystem.get_node(path)
         if node is None or self.vm.filesystem.is_directory(node):
-            return [], f"hydra: no se encontró el archivo de {label}: {path}"
+            return [], f"{tool}: no se encontró el archivo de {label}: {path}"
         values = [line.strip() for line in str(node.get('content', '')).splitlines() if line.strip()]
         if not values:
-            return [], f"hydra: el archivo de {label} está vacío: {path}"
+            return [], f"{tool}: el archivo de {label} está vacío: {path}"
         return values, None
 
     def _parse_hydra_args(self, args: List[str]) -> Tuple[Dict[str, Any], Optional[str]]:
@@ -2069,58 +2105,142 @@ msf > """
         output += f"+ 1 host(s) tested\n"
         return output
     
+    def _parse_gobuster_args(self, args: List[str]) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Valida -u/-w; sin -w usa la wordlist web del sistema."""
+        usage = "uso: gobuster dir -u [URL] [-w wordlist]"
+        url: Optional[str] = None
+        wordlist = '/usr/share/wordlists/common.txt'
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token.startswith('--url='):
+                url = token.split('=', 1)[1]
+            elif token.startswith('--wordlist='):
+                wordlist = token.split('=', 1)[1]
+            elif token in ('-u', '--url', '-w', '--wordlist', '-t', '--threads'):
+                if index + 1 >= len(args):
+                    return {}, f"gobuster: falta el valor de {token}\n{usage}"
+                value = args[index + 1]
+                if token in ('-u', '--url'):
+                    url = value
+                elif token in ('-w', '--wordlist'):
+                    wordlist = value
+                index += 2
+                continue
+            index += 1
+        if not url:
+            return {}, usage
+        return {'url': url, 'wordlist': wordlist}, None
+
     def cmd_gobuster(self, args: List[str]) -> str:
-        """Enumerador de directorios"""
-        if not args:
-            return "uso: gobuster dir -u [URL] -w [wordlist]"
-        
-        output = f"\nGobuster v3.6\n"
-        output += f"by OJ Reeves (@TheColonial) & Christian Mehlmauer (@firefart)\n"
-        output += f"===============================================================\n"
-        output += f"[+] Url:                     {args[-1] if args else 'URL'}\n"
-        output += f"[+] Method:                  GET\n"
-        output += f"[+] Threads:                 10\n"
-        output += f"[+] Wordlist:                common.txt\n"
-        output += f"[+] Status codes:            200,204,301,302,307,401,403\n"
-        output += f"[+] User Agent:              gobuster/3.6\n"
-        output += f"[+] Timeout:                 10s\n"
-        output += f"===============================================================\n"
+        """Enumeración de directorios con la wordlist virtual indicada."""
+        parsed, error = self._parse_gobuster_args(args)
+        if error:
+            return error
+        entries, error = self._read_wordlist(parsed['wordlist'], 'wordlist', 'gobuster')
+        if error:
+            return error
+
+        output = "\nGobuster v3.6\n"
+        output += "by OJ Reeves (@TheColonial) & Christian Mehlmauer (@firefart)\n"
+        output += "===============================================================\n"
+        output += f"[+] Url:                     {parsed['url']}\n"
+        output += "[+] Method:                  GET\n"
+        output += "[+] Threads:                 10\n"
+        output += f"[+] Wordlist:                {parsed['wordlist']}\n"
+        output += "[+] Status codes:            200,204,301,302,307,401,403\n"
+        output += "[+] User Agent:              gobuster/3.6\n"
+        output += "[+] Timeout:                 10s\n"
+        output += "===============================================================\n"
         output += f"{datetime.now().strftime('%H:%M:%S')} Starting gobuster in directory enumeration mode\n"
-        output += f"===============================================================\n"
-        output += f"/admin                (Status: 200)\n"
-        output += f"/api                  (Status: 200)\n"
-        output += f"/assets               (Status: 200)\n"
-        output += f"/backup               (Status: 301)\n"
-        output += f"/config               (Status: 403)\n"
-        output += f"/index.php            (Status: 200)\n"
-        output += f"/login                (Status: 200)\n"
-        output += f"/old                  (Status: 301)\n"
-        output += f"/upload               (Status: 200)\n"
-        output += f"===============================================================\n"
+        output += "===============================================================\n"
+        found = 0
+        for entry in entries:
+            name = entry.strip('/')
+            status = GOBUSTER_STATUS.get(name.lower())
+            if status is None:
+                continue
+            found += 1
+            output += f"/{name:<20} (Status: {status})\n"
+        output += "===============================================================\n"
+        output += f"[*] Probadas {len(entries)} rutas, {found} encontradas\n"
         return output
-    
+
+    def _parse_wpscan_args(self, args: List[str]) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Valida --url y resuelve los archivos de usuarios y contraseñas."""
+        usage = "uso: wpscan --url [URL] [-U usuarios] [-P contraseñas]"
+        url: Optional[str] = None
+        users_file = '/usr/share/wordlists/users.txt'
+        passwords_file = '/usr/share/wordlists/passwords.txt'
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token.startswith('--url='):
+                url = token.split('=', 1)[1]
+            elif token.startswith('--usernames='):
+                users_file = token.split('=', 1)[1]
+            elif token.startswith('--passwords='):
+                passwords_file = token.split('=', 1)[1]
+            elif token in ('--url', '-u', '-U', '--usernames', '-P', '--passwords'):
+                if index + 1 >= len(args):
+                    return {}, f"wpscan: falta el valor de {token}\n{usage}"
+                value = args[index + 1]
+                if token in ('--url', '-u'):
+                    url = value
+                elif token in ('-U', '--usernames'):
+                    users_file = value
+                else:
+                    passwords_file = value
+                index += 2
+                continue
+            index += 1
+        if not url:
+            return {}, usage
+        return {'url': url, 'users': users_file, 'passwords': passwords_file}, None
+
     def cmd_wpscan(self, args: List[str]) -> str:
-        """Scanner de WordPress"""
-        if not args:
-            return "uso: wpscan --url [URL] [opciones]"
-        
-        output = f"\n_______________________________________________________________\n"
-        output += f"         __          _______   _____\n"
-        output += f"         \\ \\        / /  __ \\ / ____|\n"
-        output += f"          \\ \\  /\\  / /| |  | | (___\n"
-        output += f"           \\ \\/  \\/ / | |  | |\\___ \\\n"
-        output += f"            \\  /\\  /  | |__| |____) |\n"
-        output += f"             \\/  \\/   |_____/|_____/\n\n"
-        output += f"         WordPress Security Scanner by the WPScan Team\n"
-        output += f"                     Version {random.randint(1, 4)}.{random.randint(0, 9)}.{random.randint(0, 99)}\n"
-        output += f"_______________________________________________________________\n\n"
-        output += f"[+] Scanning {args[-1] if args else 'URL'}\n"
+        """Escaneo WordPress con enumeración y ataque desde las wordlists."""
+        parsed, error = self._parse_wpscan_args(args)
+        if error:
+            return error
+        users, error = self._read_wordlist(parsed['users'], 'usuarios', 'wpscan')
+        if error:
+            return error
+        passwords, error = self._read_wordlist(parsed['passwords'], 'contraseñas', 'wpscan')
+        if error:
+            return error
+
+        candidates = users[:5]
+        attempts = len(candidates) * len(passwords)
+        found = None
+        for user in candidates:
+            record = self.vm.users.get(user)
+            if record and record['password'] in passwords:
+                found = (user, record['password'])
+                break
+
+        output = "\n_______________________________________________________________\n"
+        output += "         __          _______   _____\n"
+        output += "         \\ \\        / /  __ \\ / ____|\n"
+        output += "          \\ \\  /\\  / /| |  | | (___\n"
+        output += "           \\ \\/  \\/ / | |  | |\\___ \\\n"
+        output += "            \\  /\\  /  | |__| |____) |\n"
+        output += "             \\/  \\/   |_____/|_____/\n\n"
+        output += "         WordPress Security Scanner by the WPScan Team\n"
+        output += "                     Version 3.8.22\n"
+        output += "_______________________________________________________________\n\n"
+        output += f"[+] Scanning {parsed['url']}\n"
         output += f"[+] WordPress version {random.randint(4, 6)}.{random.randint(0, 9)}\n"
-        output += f"[!] Vulnerable plugins detected\n"
-        output += f"[!] Vulnerable themes detected\n"
-        output += f"[+] Users found: admin, user1, user2\n"
+        output += f"[+] Enumerating users from {parsed['users']}\n"
+        output += f"[+] Users found: {', '.join(candidates)}\n"
+        output += f"[+] Password attack using {parsed['passwords']} ({len(passwords)} contraseñas)\n"
+        output += f"[+] Tried {attempts} combinations\n"
+        if found:
+            output += f"[+] Valid combination found: {found[0]} / {found[1]}\n"
+        else:
+            output += "[!] No valid combinations found\n"
         return output
-    
+
     def cmd_lynis(self, args: List[str]) -> str:
         """Auditoría de seguridad del sistema"""
         output = f"\n================================================================================\n"

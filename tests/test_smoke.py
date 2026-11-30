@@ -241,6 +241,46 @@ class SecurityToolTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertTrue(first[1])
 
+    def test_gobuster_reads_the_default_wordlist(self):
+        output = self.run_command("gobuster dir -u http://10.0.0.5")
+        self.assertIn("Wordlist:                /usr/share/wordlists/common.txt", output)
+        self.assertIn("/admin", output)
+        self.assertIn("/backup", output)
+        self.assertIn("(Status: 403)", output)
+        self.assertIn("Probadas 31 rutas", output)
+
+    def test_gobuster_only_reports_the_given_wordlist(self):
+        self.run_command("echo admin > /root/dirs.txt")
+        self.run_command("echo login >> /root/dirs.txt")
+        output = self.run_command("gobuster dir -u http://10.0.0.5 -w /root/dirs.txt")
+        self.assertIn("Wordlist:                /root/dirs.txt", output)
+        self.assertIn("/admin", output)
+        self.assertIn("/login", output)
+        self.assertNotIn("/backup", output)
+        missing = self.run_command("gobuster dir -u http://10.0.0.5 -w /no-existe.txt")
+        self.assertIn("no se encontró el archivo de wordlist", missing)
+
+    def test_wpscan_reads_users_and_passwords_from_the_wordlists(self):
+        output = self.run_command("wpscan --url http://wp.local")
+        self.assertIn("Enumerating users from /usr/share/wordlists/users.txt", output)
+        self.assertIn("Password attack using /usr/share/wordlists/passwords.txt", output)
+        self.assertIn("Users found: root, kali, admin", output)
+        self.assertIn("Tried 250 combinations", output)
+        self.assertIn("Valid combination found: root / toor", output)
+
+    def test_wpscan_uses_the_given_files_and_reports_missing_ones(self):
+        self.run_command("echo kali > /root/usuarios.txt")
+        self.run_command("echo mala > /root/claves.txt")
+        self.run_command("echo kali >> /root/claves.txt")
+        output = self.run_command(
+            "wpscan --url http://wp.local -U /root/usuarios.txt -P /root/claves.txt"
+        )
+        self.assertIn("Users found: kali", output)
+        self.assertIn("Tried 2 combinations", output)
+        self.assertIn("Valid combination found: kali / kali", output)
+        missing = self.run_command("wpscan --url http://wp.local -P /no-existe.txt")
+        self.assertIn("no se encontró el archivo de contraseñas", missing)
+
     def test_exploit_only_succeeds_on_open_ports(self):
         success = self.run_command("exploit log4shell")
         self.assertIn("CVE-2021-44228", success)
