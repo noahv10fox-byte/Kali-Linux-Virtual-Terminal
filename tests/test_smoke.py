@@ -204,6 +204,43 @@ class SecurityToolTests(unittest.TestCase):
         message = self.run_command("hydra -l root -P /no-existe.txt ssh 127.0.0.1")
         self.assertIn("no se encontró", message)
 
+    def test_wordlists_exist_and_hydra_can_use_them(self):
+        listing = self.run_command("wordlist")
+        self.assertIn("/usr/share/wordlists", listing)
+        for name in ("rockyou.txt", "common.txt", "passwords.txt", "users.txt"):
+            self.assertIsNotNone(
+                self.shell.vm.filesystem.get_node(f"/usr/share/wordlists/{name}"),
+                name,
+            )
+        with_rockyou = self.run_command("hydra -l root -P /usr/share/wordlists/rockyou.txt ssh 127.0.0.1")
+        self.assertIn("login: root", with_rockyou)
+        self.assertIn("password: toor", with_rockyou)
+        with_users = self.run_command("hydra -L /usr/share/wordlists/users.txt -p toor ssh 127.0.0.1")
+        self.assertIn("login: root", with_users)
+        self.assertIn("1 valid password found", with_users)
+
+    def test_wordlist_reports_real_sizes(self):
+        first = self.run_command("wordlist")
+        self.assertEqual(first, self.run_command("wordlist"))
+        node = self.shell.vm.filesystem.get_node("/usr/share/wordlists/common.txt")
+        words = len([line for line in node["content"].splitlines() if line.strip()])
+        self.assertIn(f"({words} palabras)", first)
+        listing = self.run_command("ls /usr/share/wordlists")
+        for name in ("rockyou.txt", "common.txt", "passwords.txt", "users.txt"):
+            self.assertIn(name, listing)
+
+    def test_nmap_remote_profile_is_stable(self):
+        # Regression: every scan built a new random port list for the same host.
+        def profile(output):
+            header = next(line for line in output.splitlines() if line.startswith("Nmap scan report"))
+            ports = [line for line in output.splitlines() if "/tcp" in line]
+            return header, ports
+
+        first = profile(self.run_command("nmap 203.0.113.45"))
+        second = profile(self.run_command("nmap 203.0.113.45"))
+        self.assertEqual(first, second)
+        self.assertTrue(first[1])
+
     def test_exploit_only_succeeds_on_open_ports(self):
         success = self.run_command("exploit log4shell")
         self.assertIn("CVE-2021-44228", success)

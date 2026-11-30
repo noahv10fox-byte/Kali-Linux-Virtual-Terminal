@@ -283,9 +283,61 @@ LOGO=kali-linux"""
         return {
             'bin': self._create_usr_bin_directory(),
             'local': {'bin': {}, 'lib': {}},
-            'share': {'doc': {}, 'man': {}},
+            'share': {'doc': {}, 'man': {}, 'wordlists': self._create_wordlists_directory()},
         }
     
+    @staticmethod
+    def _wordlist_file(*lines: str) -> Dict:
+        """Archivo de wordlist con contenido real y su tamaño en bytes."""
+        content = '\n'.join(lines) + '\n'
+        return {
+            'type': 'file',
+            'size': len(content.encode('utf-8')),
+            'permissions': '644',
+            'content': content,
+        }
+
+    def _create_wordlists_directory(self) -> Dict:
+        """Crea /usr/share/wordlists con diccionarios usables por hydra."""
+        return {
+            'rockyou.txt': self._wordlist_file(
+                'toor', 'kali', '123456', 'password', '12345678', 'qwerty',
+                '123456789', '12345', '1234', '111111', '1234567', 'dragon',
+                '123123', 'baseball', 'abc123', 'football', 'monkey', 'letmein',
+                'shadow', 'master', '666666', 'qwertyuiop', '123321', 'mustang',
+                '1234567890', 'michael', '654321', 'superman', '1qaz2wsx',
+                '7777777', '121212', '000000', 'qazwsx', '123qwe', 'killer',
+                'trustno1', 'jordan', 'jennifer', 'zxcvbnm', 'asdfgh', 'hunter',
+                'buster', 'soccer', 'harley', 'batman', 'sunshine', 'iloveyou',
+                'princess', 'admin', 'welcome', 'password1', 'kali2026',
+            ),
+            'common.txt': self._wordlist_file(
+                'admin', 'login', 'dashboard', 'backup', 'backups', 'config',
+                'uploads', 'images', 'img', 'css', 'js', 'api', 'v1', 'v2',
+                'phpmyadmin', 'robots.txt', 'sitemap.xml', '.git', '.env',
+                'server-status', 'wp-admin', 'wp-login.php', 'index.php',
+                'index.html', 'readme.md', 'docs', 'test', 'dev', 'staging',
+                'private', 'secret',
+            ),
+            'passwords.txt': self._wordlist_file(
+                '123456', 'password', '12345678', 'qwerty', '123456789',
+                '12345', '1234', '111111', '1234567', 'dragon', '123123',
+                'baseball', 'abc123', 'football', 'monkey', 'letmein', 'shadow',
+                'master', '666666', 'qwertyuiop', '123321', 'mustang',
+                '1234567890', 'michael', '654321', 'superman', '1qaz2wsx',
+                '7777777', '121212', '000000', 'qazwsx', '123qwe', 'killer',
+                'trustno1', 'jordan', 'jennifer', 'zxcvbnm', 'asdfgh', 'hunter',
+                'buster', 'soccer', 'harley', 'batman', 'sunshine', 'iloveyou',
+                'princess', 'toor', 'kali', 'admin', 'welcome',
+            ),
+            'users.txt': self._wordlist_file(
+                'root', 'kali', 'admin', 'administrator', 'user', 'guest',
+                'test', 'postgres', 'mysql', 'docker', 'www-data', 'ubuntu',
+                'debian', 'oracle', 'ftp', 'sysadmin', 'operator', 'support',
+                'info', 'backup',
+            ),
+        }
+
     def _create_usr_bin_directory(self) -> Dict:
         """Crea /usr/bin con herramientas de Kali"""
         return {
@@ -1664,10 +1716,13 @@ UTILITARIOS:
                 report = f"kali-linux ({address})"
             open_ports = sorted(self.vm.open_ports)
         else:
-            address = self._simulate_ip()
+            # Perfil estable por host: el mismo nombre resuelve siempre a la
+            # misma IP y a los mismos puertos, sin depender de random global.
+            rng = random.Random(host)
+            address = '.'.join(str(rng.randint(1, 254)) for _ in range(4))
             report = f"{host} ({address})"
             candidates = [22, 80, 443, 3306, 8080]
-            open_ports = sorted(random.sample(candidates, random.randint(2, len(candidates))))
+            open_ports = sorted(rng.sample(candidates, rng.randint(2, len(candidates))))
 
         if 'ports' in options:
             requested = options['ports']
@@ -2369,14 +2424,36 @@ msf > """
         return output
     
     def cmd_wordlist(self, args: List[str]) -> str:
-        """Administrador de wordlists"""
-        output = f"\n[*] Wordlists disponibles:\n"
-        output += f"    rockyou.txt ({random.randint(1, 14)} MB)\n"
-        output += f"    common.txt ({random.randint(1, 5)} MB)\n"
-        output += f"    passwords.txt ({random.randint(1, 10)} MB)\n"
-        output += f"    users.txt (100 KB)\n"
-        output += f"[*] Total: {random.randint(1, 30)} GB de diccionarios\n"
+        """Lista las wordlists reales del sistema de archivos virtual."""
+        fs = self.vm.filesystem
+        directory = '/usr/share/wordlists'
+        node = fs.get_node(directory)
+        if not fs.is_directory(node):
+            return f"wordlist: {directory}: No such file or directory"
+        output = f"\n[*] Wordlists disponibles en {directory}:\n"
+        total_bytes = 0
+        total_words = 0
+        for name in sorted(node):
+            entry = node[name]
+            if not fs.is_file(entry):
+                continue
+            size = int(entry.get('size', 0))
+            words = len([line for line in str(entry.get('content', '')).splitlines() if line.strip()])
+            total_bytes += size
+            total_words += words
+            output += f"    {name:<16} {self._format_size(size):>8}  ({words} palabras)\n"
+        output += f"[*] Total: {total_words} palabras en {self._format_size(total_bytes)}\n"
+        output += f"[*] Uso: hydra -l root -P {directory}/rockyou.txt ssh 127.0.0.1\n"
         return output
+
+    @staticmethod
+    def _format_size(size: int) -> str:
+        """Tamaño legible en B, KB o MB."""
+        if size >= 1024 * 1024:
+            return f"{size / (1024 * 1024):.1f} MB"
+        if size >= 1024:
+            return f"{size / 1024:.1f} KB"
+        return f"{size} B"
     
     def cmd_env(self, args: List[str]) -> str:
         """Muestra variables de entorno"""
