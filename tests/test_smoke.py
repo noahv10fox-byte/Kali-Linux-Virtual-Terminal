@@ -154,6 +154,69 @@ class ShellTests(unittest.TestCase):
         self.assertTrue(lines[0].strip().startswith("1"))
 
 
+class SecurityToolTests(unittest.TestCase):
+    def setUp(self):
+        self.shell = SIMULATOR.KaliLinuxShell()
+        self.run_command = self.shell.interpreter.execute_command
+
+    def test_nmap_localhost_reports_the_model_ports(self):
+        # Regression: nmap printed a random subset of unrelated ports and
+        # claimed "993 filtered" on top of them.
+        output = self.run_command("nmap 127.0.0.1")
+        self.assertIn("Nmap scan report for localhost (127.0.0.1)", output)
+        for port in ("22", "80", "443", "3306", "5432", "8080", "8888"):
+            self.assertRegex(output, rf"(?m)^{port}/tcp\s+open\s+")
+        self.assertNotIn("445/tcp", output)
+        self.assertIn("Not shown: 993 closed tcp ports", output)
+
+    def test_nmap_does_not_confuse_options_with_the_target(self):
+        self.assertIn("no se especificó un objetivo", self.run_command("nmap -sV"))
+        output = self.run_command("nmap -p 22 192.168.1.100")
+        self.assertIn("kali-linux (192.168.1.100)", output)
+        self.assertIn("22/tcp", output)
+        self.assertNotIn("80/tcp", output)
+
+    def test_nmap_sV_uses_the_model_versions(self):
+        output = self.run_command("nmap -sV 127.0.0.1")
+        self.assertIn("VERSION", output)
+        self.assertIn("OpenSSH 9.4p1", output)
+
+    def test_hydra_reads_the_virtual_wordlist(self):
+        self.run_command("echo mala > /root/passwords.txt")
+        self.run_command("echo toor >> /root/passwords.txt")
+        output = self.run_command("hydra -l root -P /root/passwords.txt ssh 127.0.0.1")
+        self.assertIn("[22][ssh] host: 127.0.0.1", output)
+        self.assertIn("login: root", output)
+        self.assertIn("password: toor", output)
+        self.assertIn("1 valid password found", output)
+
+    def test_hydra_respects_the_model_service_and_credentials(self):
+        # Regression: hydra warned about a refused connection and then
+        # printed a valid root:toor login on the same port.
+        refused = self.run_command("hydra -l root -p toor ftp 127.0.0.1")
+        self.assertIn("Connection refused", refused)
+        self.assertNotIn("login:", refused)
+        wrong = self.run_command("hydra -l root -p mala ssh 127.0.0.1")
+        self.assertNotIn("login:", wrong)
+        self.assertIn("0 valid passwords found", wrong)
+
+    def test_hydra_rejects_a_missing_wordlist(self):
+        message = self.run_command("hydra -l root -P /no-existe.txt ssh 127.0.0.1")
+        self.assertIn("no se encontró", message)
+
+    def test_exploit_only_succeeds_on_open_ports(self):
+        success = self.run_command("exploit log4shell")
+        self.assertIn("CVE-2021-44228", success)
+        self.assertIn("Conexión inversa", success)
+        closed = self.run_command("exploit vsftpd_234_backdoor")
+        self.assertIn("no es vulnerable", closed)
+        self.assertNotIn("Conexión inversa", closed)
+        unknown = self.run_command("exploit inventado")
+        self.assertIn("no encontrado", unknown)
+        remote = self.run_command("exploit shellshock 8.8.8.8")
+        self.assertIn("no está en la simulación", remote)
+
+
 class SmokeTests(unittest.TestCase):
     def run_script(self, *commands: str, timeout: int = 30) -> subprocess.CompletedProcess:
         payload = "\n".join(commands) + "\n"

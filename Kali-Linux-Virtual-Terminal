@@ -13,22 +13,89 @@
 ╚═══════════════════════════════════════════════════════════════════════════════╝
 """
 
-import os
 import sys
-import time
-import json
 import random
-import hashlib
-import socket
-import subprocess
-from datetime import datetime, timedelta
-from pathlib import Path
+from datetime import datetime
 from typing import Dict, List, Any, Tuple, Optional
-import base64
 import copy
 import fnmatch
 import re
 import shlex
+
+# Puertos, servicios y exploits del modelo simulado. nmap, hydra y exploit
+# leen de aquí para que sus resultados coincidan con netstat/ss, con los
+# usuarios reales de la VM y con los puertos que la máquina tiene abiertos.
+NMAP_SERVICES = {
+    21: 'ftp',
+    22: 'ssh',
+    25: 'smtp',
+    53: 'domain',
+    80: 'http',
+    110: 'pop3',
+    143: 'imap',
+    443: 'https',
+    445: 'microsoft-ds',
+    3306: 'mysql',
+    3389: 'ms-wbt-server',
+    5432: 'postgresql',
+    8080: 'http-proxy',
+    8888: 'http-alt',
+}
+
+NMAP_VERSIONS = {
+    'ssh': 'OpenSSH 9.4p1 Debian 3 (protocol 2.0)',
+    'http': 'Apache httpd 2.4.57 ((Debian))',
+    'https': 'Apache httpd 2.4.57 ((Debian))',
+    'mysql': 'MySQL 8.0.34-0ubuntu0.22.04.1',
+    'postgresql': 'PostgreSQL 15.4',
+    'http-proxy': 'Apache Tomcat 10.1.14',
+    'http-alt': 'Golang net/http server',
+}
+
+HYDRA_PORTS = {
+    'ssh': 22,
+    'ftp': 21,
+    'smtp': 25,
+    'http-get': 80,
+    'https-get': 443,
+    'mysql': 3306,
+    'postgres': 5432,
+    'telnet': 23,
+    'rdp': 3389,
+}
+
+EXPLOITS = {
+    'vsftpd_234_backdoor': {
+        'cve': 'CVE-2011-2523',
+        'service': 'ftp',
+        'port': 21,
+        'description': 'Backdoor en vsftpd 2.3.4',
+    },
+    'ms17_010_eternalblue': {
+        'cve': 'CVE-2017-0144',
+        'service': 'smb',
+        'port': 445,
+        'description': 'Ejecución remota en SMBv1',
+    },
+    'shellshock': {
+        'cve': 'CVE-2014-6271',
+        'service': 'http',
+        'port': 80,
+        'description': 'Ejecución remota en Bash vía CGI',
+    },
+    'log4shell': {
+        'cve': 'CVE-2021-44228',
+        'service': 'http',
+        'port': 8080,
+        'description': 'JNDI injection en Log4j 2',
+    },
+    'struts2_ognl': {
+        'cve': 'CVE-2017-5638',
+        'service': 'http',
+        'port': 8080,
+        'description': 'Ejecución remota en Struts 2',
+    },
+}
 
 # Windows consoles default to a legacy code page where the box-drawing
 # characters below cannot be encoded and print() raises UnicodeEncodeError.
@@ -395,6 +462,7 @@ class KaliLinuxVM:
         self.network_connections = []
         self.open_ports = self._initialize_ports()
         self.tools_database = self._initialize_tools()
+        self.exploits = dict(EXPLOITS)
         
     def _initialize_processes(self) -> Dict[str, Dict]:
         """Inicializa procesos del sistema"""
@@ -467,6 +535,12 @@ class KaliLinuxVM:
             8888: 'http-alt',
         }
     
+    def local_addresses(self) -> set:
+        """Direcciones que identifican a esta máquina en la simulación."""
+        addresses = {'127.0.0.1', 'localhost', '::1', 'kali-linux'}
+        addresses.update(interface['ip'] for interface in self.network_interfaces.values())
+        return addresses
+
     def _initialize_tools(self) -> Dict[str, Dict]:
         """Inicializa la base de datos de herramientas de seguridad"""
         return {
@@ -1518,39 +1592,110 @@ UTILITARIOS:
     
     # ==================== COMANDOS DE HERRAMIENTAS DE SEGURIDAD ====================
     
+    def _parse_port_list(self, value: str) -> List[int]:
+        """Convierte "22,80,8000-8002" en la lista de puertos indicada."""
+        ports: List[int] = []
+        for chunk in value.split(','):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            if '-' in chunk:
+                start, _, end = chunk.partition('-')
+                try:
+                    low, high = int(start), int(end)
+                except ValueError:
+                    continue
+                ports.extend(range(low, high + 1))
+            else:
+                try:
+                    ports.append(int(chunk))
+                except ValueError:
+                    continue
+        return [port for port in dict.fromkeys(ports) if 0 < port < 65536]
+
+    def _parse_nmap_args(self, args: List[str]) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Separa opciones y objetivo; las opciones nunca se toman como host."""
+        options: Dict[str, Any] = {}
+        host: Optional[str] = None
+        index = 0
+        value_options = {'--top-ports', '-oN', '-oX', '-oG'}
+        while index < len(args):
+            token = args[index]
+            if token == '-p':
+                if index + 1 >= len(args):
+                    return options, None
+                options['ports'] = self._parse_port_list(args[index + 1])
+                index += 2
+                continue
+            if token.startswith('-p') and len(token) > 2:
+                options['ports'] = self._parse_port_list(token[2:])
+            elif token in value_options:
+                index += 2
+                continue
+            elif token in ('-sV', '--version-light', '--version-all'):
+                options['versions'] = True
+            elif not token.startswith('-') and host is None:
+                host = token
+            index += 1
+        return options, host
+
     def cmd_nmap(self, args: List[str]) -> str:
-        """Escaneo de puertos con nmap"""
-        if not args:
-            return "uso: nmap [opciones] [host/red]"
-        
-        host = args[-1] if args else "127.0.0.1"
+        """Escaneo de puertos coherente con los puertos abiertos de la VM."""
+        if not args or args[0] in ('-h', '--help'):
+            return (
+                "uso: nmap [opciones] [host/red]\n"
+                "  -p <puertos>   puertos a escanear (ej. 22,80,8000-8100)\n"
+                "  -sV            detecta versiones de servicio\n"
+                "  -sS, -A, -O, -T4  aceptadas (sin efecto en la simulación)"
+            )
+
+        options, host = self._parse_nmap_args(args)
+        if host is None:
+            return "nmap: no se especificó un objetivo\nuso: nmap [opciones] [host/red]"
+        if 'ports' in options and not options['ports']:
+            return "nmap: puerto inválido en -p"
+
+        if host in self.vm.local_addresses():
+            if host in ('localhost', '127.0.0.1', '::1'):
+                address = '127.0.0.1'
+                report = 'localhost (127.0.0.1)'
+            else:
+                address = host if host != 'kali-linux' else self.vm.network_interfaces['eth0']['ip']
+                report = f"kali-linux ({address})"
+            open_ports = sorted(self.vm.open_ports)
+        else:
+            address = self._simulate_ip()
+            report = f"{host} ({address})"
+            candidates = [22, 80, 443, 3306, 8080]
+            open_ports = sorted(random.sample(candidates, random.randint(2, len(candidates))))
+
+        if 'ports' in options:
+            requested = options['ports']
+            open_ports = [port for port in open_ports if port in requested]
+            scanned = len(requested)
+        else:
+            scanned = 1000
+
         output = f"\nStarting Nmap 7.93 ( https://nmap.org ) at {self.cmd_date([])}\n"
-        output += f"Nmap scan report for {host} ({self._simulate_ip()})\n"
-        output += "Host is up (0.00042s latency).\n"
-        output += "Not shown: 993 filtered ports\n"
-        output += "PORT    STATE SERVICE\n"
-        
-        ports = [22, 25, 53, 80, 110, 143, 443, 445, 3306, 5432, 8080, 8888]
-        for port in ports[:random.randint(3, 8)]:
-            services = {
-                22: "ssh",
-                25: "smtp",
-                53: "domain",
-                80: "http",
-                110: "pop3",
-                143: "imap",
-                443: "https",
-                445: "microsoft-ds",
-                3306: "mysql",
-                5432: "postgres",
-                8080: "http-proxy",
-                8888: "sun-answerbook"
-            }
-            output += f"{port}/tcp  open  {services.get(port, 'unknown')}\n"
-        
-        output += f"\nNmap done at {self.cmd_date([])}, 1 IP address (1 host up) scanned in {random.randint(1, 30)}.{random.randint(0, 99)} seconds\n"
+        output += f"Nmap scan report for {report}\n"
+        output += f"Host is up ({random.uniform(0.0001, 0.002):.5f}s latency).\n"
+        if scanned > len(open_ports):
+            output += f"Not shown: {scanned - len(open_ports)} closed tcp ports (reset)\n"
+        output += "PORT     STATE SERVICE  VERSION\n" if 'versions' in options else "PORT     STATE SERVICE\n"
+        for port in open_ports:
+            service = NMAP_SERVICES.get(port, 'unknown')
+            line = f"{port}/tcp".ljust(9) + "open".ljust(6) + service
+            if 'versions' in options:
+                line = f"{port}/tcp".ljust(9) + "open".ljust(6) + service.ljust(9) + NMAP_VERSIONS.get(service, '')
+            output += line.rstrip() + "\n"
+        if not open_ports:
+            output += "(ningún puerto abierto en el rango solicitado)\n"
+        output += (
+            f"\nNmap done at {self.cmd_date([])}, 1 IP address (1 host up) "
+            f"scanned in {random.randint(1, 30)}.{random.randint(0, 99)} seconds\n"
+        )
         return output
-    
+
     def cmd_nmap_scan(self, args: List[str]) -> str:
         """Alias avanzado de nmap"""
         return self.cmd_nmap(args)
@@ -1653,20 +1798,110 @@ msf > """
         output += f"Base de datos        : 'webapp_db'\n"
         return output
     
+    def _read_wordlist(self, path: str, label: str) -> Tuple[List[str], Optional[str]]:
+        """Lee una lista de palabras del sistema de archivos virtual."""
+        node = self.vm.filesystem.get_node(path)
+        if node is None or self.vm.filesystem.is_directory(node):
+            return [], f"hydra: no se encontró el archivo de {label}: {path}"
+        values = [line.strip() for line in str(node.get('content', '')).splitlines() if line.strip()]
+        if not values:
+            return [], f"hydra: el archivo de {label} está vacío: {path}"
+        return values, None
+
+    def _parse_hydra_args(self, args: List[str]) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Valida las opciones y deja servicio y host como dos últimos argumentos."""
+        usage = "uso: hydra -l [usuario] -P [lista] [servicio] [host]"
+        users: List[str] = []
+        passwords: List[str] = []
+        port: Optional[int] = None
+        positional: List[str] = []
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token in ('-l', '-L', '-p', '-P', '-s', '-t'):
+                if index + 1 >= len(args):
+                    return {}, f"hydra: falta el valor de {token}\n{usage}"
+                value = args[index + 1]
+                if token == '-l':
+                    users = [value]
+                elif token == '-L':
+                    users, error = self._read_wordlist(value, 'usuarios')
+                    if error:
+                        return {}, error
+                elif token == '-p':
+                    passwords = [value]
+                elif token == '-P':
+                    passwords, error = self._read_wordlist(value, 'contraseñas')
+                    if error:
+                        return {}, error
+                elif token == '-s':
+                    try:
+                        port = int(value)
+                    except ValueError:
+                        return {}, f"hydra: puerto inválido: {value}\n{usage}"
+                index += 2
+                continue
+            if not token.startswith('-'):
+                positional.append(token)
+            index += 1
+
+        if len(positional) < 2:
+            return {}, usage
+        service, host = positional[-2].lower(), positional[-1]
+        if service not in HYDRA_PORTS:
+            return {}, f"hydra: servicio no soportado: {service} (usa {', '.join(sorted(HYDRA_PORTS))})"
+        if not users:
+            return {}, f"hydra: debes indicar un usuario con -l o -L\n{usage}"
+        if not passwords:
+            return {}, f"hydra: debes indicar una contraseña con -p o -P\n{usage}"
+        return {'users': users, 'passwords': passwords, 'service': service, 'host': host, 'port': port}, None
+
     def cmd_hydra(self, args: List[str]) -> str:
-        """Herramienta de fuerza bruta"""
-        if not args:
-            return "uso: hydra -l [usuario] -P [lista] [servicio] [host]"
-        
-        output = f"\nHydra v9.4 (c) 2021 by van Hauser/THC & David Maciejak\n"
-        output += f"[WARNING] Attempt to connect to port 22/tcp failed (Connection refused)\n"
-        output += f"[DATA] max 16 tasks per 1 server, overall {random.randint(30, 100)} tasks, {random.randint(10, 50)} login tries\n"
-        output += f"[STATUS] {random.randint(0, 50)}.00 tries/sec, {random.randint(0, 100)} tries in {random.randint(1, 5)}.06s\n"
-        output += f"[22][ssh] host: 192.168.1.100 login: root password: toor\n"
-        output += f"[STATUS] attack finished for 192.168.1.100 (valid pair found)\n"
-        output += f"1 of 1 target successfully completed\n"
+        """Fuerza bruta contra los usuarios y servicios del modelo."""
+        parsed, error = self._parse_hydra_args(args)
+        if error:
+            return error
+
+        users = parsed['users']
+        passwords = parsed['passwords']
+        service = parsed['service']
+        host = parsed['host']
+        port = parsed['port'] or HYDRA_PORTS[service]
+        attempts = len(users) * len(passwords)
+
+        output = "\nHydra v9.4 (c) 2021 by van Hauser/THC & David Maciejak\n"
+        output += (
+            f"[DATA] max 16 tasks per 1 server, overall {attempts} tasks, "
+            f"{attempts} login tries (1:1/p:1)\n"
+        )
+
+        if host in self.vm.local_addresses():
+            if port not in self.vm.open_ports:
+                output += f"[ERROR] could not connect to {host}:{port} (Connection refused)\n"
+                output += "0 of 1 target completed, 0 valid passwords found\n"
+                return output
+            output += f"[STATUS] {random.randint(20, 80)}.00 tries/sec, {attempts} tries in 0.0{random.randint(1, 9)}s\n"
+            found = None
+            for user in users:
+                record = self.vm.users.get(user)
+                if record and record['password'] in passwords:
+                    found = (user, record['password'])
+                    break
+            if found:
+                output += f"[{port}][{service}] host: {host}   login: {found[0]}   password: {found[1]}\n"
+                output += f"[STATUS] attack finished for {host} (valid pair found)\n"
+                output += "1 of 1 target successfully completed, 1 valid password found\n"
+            else:
+                output += f"[STATUS] attack finished for {host} (no valid pair found)\n"
+                output += "0 of 1 target completed, 0 valid passwords found\n"
+            return output
+
+        # Los hosts remotos no forman parte del modelo: no hay credenciales
+        # conocidas que probar, así que el ataque termina sin hallazgos.
+        output += f"[STATUS] attack finished for {host} (no valid pair found)\n"
+        output += "0 of 1 target completed, 0 valid passwords found\n"
         return output
-    
+
     def cmd_hashcat(self, args: List[str]) -> str:
         """Acelerador de cracking GPU"""
         if not args:
@@ -1983,21 +2218,42 @@ msf > """
         return output
     
     def cmd_exploit(self, args: List[str]) -> str:
-        """Ejecuta un exploit de prueba"""
+        """Ejecuta un exploit del catálogo contra un host del modelo."""
+        available = ', '.join(sorted(self.vm.exploits))
         if not args:
-            return "uso: exploit [nombre_exploit]"
-        
-        output = f"\n[*] Inicializando exploit: {args[0]}\n"
-        output += f"[*] Cargando payload...\n"
-        output += f"[*] Configurando opciones...\n"
-        output += f"[*] Ejecutando exploit...\n"
-        output += f"[+] ¡Conexión inversa establecida!\n"
-        output += f"[+] Sesión shell abierta\n"
-        output += f"shell> whoami\n"
-        output += f"root\n"
-        output += f"shell> exit\n"
+            return f"uso: exploit [nombre_exploit] [host]\nExploits disponibles: {available}"
+
+        name = args[0].lower()
+        exploit = self.vm.exploits.get(name)
+        if exploit is None:
+            return f"[!] Exploit no encontrado: {args[0]}\nExploits disponibles: {available}"
+
+        host = args[1] if len(args) > 1 else '127.0.0.1'
+        port = exploit['port']
+        output = f"\n[*] Inicializando exploit: {name} ({exploit['cve']})\n"
+        output += f"[*] Objetivo: {host}:{port} ({exploit['service']})\n"
+        output += f"[*] Descripción: {exploit['description']}\n"
+
+        if host not in self.vm.local_addresses():
+            output += f"[!] {host} no está en la simulación; usa 127.0.0.1 o una IP de la VM\n"
+            output += "[!] Exploit cancelado\n"
+            return output
+
+        if port not in self.vm.open_ports:
+            output += f"[!] {host}:{port} está cerrado: el objetivo no es vulnerable\n"
+            output += "[!] Exploit cancelado\n"
+            return output
+
+        output += "[*] Cargando payload...\n"
+        output += "[*] Configurando opciones...\n"
+        output += "[*] Ejecutando exploit...\n"
+        output += "[+] ¡Conexión inversa establecida!\n"
+        output += "[+] Sesión shell abierta\n"
+        output += "shell> whoami\n"
+        output += "root\n"
+        output += "shell> exit\n"
         return output
-    
+
     def cmd_payload(self, args: List[str]) -> str:
         """Genera un payload"""
         if not args:
