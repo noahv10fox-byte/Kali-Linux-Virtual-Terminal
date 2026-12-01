@@ -8,6 +8,7 @@ virtual y de los comandos que lo modifican.
 
 import hashlib
 import importlib.util
+from datetime import datetime
 import subprocess
 import sys
 import unittest
@@ -137,6 +138,24 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(len(replies), 4)
         for reply in replies:
             self.assertIn(address, reply)
+
+    def test_dig_and_nslookup_report_the_same_host_address(self):
+        dig = self.run_command("dig ejemplo.com")
+        answer = next(line for line in dig.splitlines() if "\tIN\tA\t" in line)
+        address = answer.rsplit("\t", 1)[1]
+        self.assertIn(";; SERVER: 8.8.8.8#53(8.8.8.8)", dig)
+        self.assertIn(f"Address: {address}", self.run_command("nslookup ejemplo.com"))
+        header = self.run_command("ping ejemplo.com").splitlines()[1]
+        self.assertIn(f"({address})", header)
+
+    def test_whois_dates_are_current_and_relative(self):
+        output = self.run_command("whois ejemplo.com")
+        lines = output.splitlines()
+        updated = next(line for line in lines if line.startswith("Updated Date:"))
+        expiry = next(line for line in lines if line.startswith("Registry Expiry Date:"))
+        self.assertEqual(int(updated.split(": ", 1)[1][:4]), datetime.now().year)
+        self.assertEqual(int(expiry.split(": ", 1)[1][:4]), datetime.now().year + 1)
+        self.assertIn("Creation Date: 2010-01-15", output)
 
     def test_ps_aux_and_sudo_list_are_reachable(self):
         self.assertIn("USER", self.run_command("ps aux"))
@@ -484,6 +503,49 @@ class SecurityToolTests(unittest.TestCase):
         self.assertIn("no ofrece HTTP", closed)
         missing = self.run_command("nikto -h localhost -w /no-existe.txt")
         self.assertIn("no se encontró el archivo de rutas", missing)
+
+    def test_searchsploit_uses_the_exploit_catalogue(self):
+        output = self.run_command("searchsploit smb")
+        self.assertIn("CVE-2017-0144", output)
+        self.assertIn("/usr/share/exploitdb/exploits/smb/ms17_010_eternalblue", output)
+        self.assertIn("1 resultado(s) para: smb", output)
+        self.assertNotIn("CVE-2011-2523", output)
+        http = self.run_command("searchsploit http")
+        self.assertIn("3 resultado(s) para: http", http)
+        self.assertIn("CVE-2014-6271", http)
+        self.assertIn("CVE-2021-44228", http)
+        titled = self.run_command("searchsploit -t backdoor")
+        self.assertIn("CVE-2011-2523", titled)
+        self.assertNotIn("CVE-2014-6271", titled)
+        self.assertIn("ms17_010_eternalblue", self.run_command("searchsploit 445"))
+        self.assertIn("0 resultado(s) para: zzz", self.run_command("searchsploit zzz"))
+
+    def test_cve_search_reports_catalogue_entries(self):
+        output = self.run_command("cve-search CVE-2021-44228")
+        self.assertIn("CVE Search Results (1)", output)
+        self.assertIn("Exploit: log4shell", output)
+        self.assertIn("Servicio: http (8080)", output)
+        self.assertIn("Severidad: CRITICAL", output)
+        self.assertIn("CVSS: 9.8", output)
+        product = self.run_command("cve-search -p http")
+        self.assertIn("CVE Search Results (3)", product)
+        self.assertNotIn("CVE-2011-2523", product)
+        self.assertIn(
+            "No hay CVEs en el catálogo",
+            self.run_command("cve-search CVE-1999-0001"),
+        )
+
+    def test_lynis_audits_the_model(self):
+        first = self.run_command("lynis")
+        self.assertEqual(first, self.run_command("lynis"))
+        self.assertIn("Lynis 3.0.9", first)
+        self.assertIn("SSH remote root login enabled", first)
+        self.assertIn("SSH password authentication enabled", first)
+        self.assertIn("base de datos accesible desde la red: 3306, 5432", first)
+        self.assertIn("servicio HTTP alternativo expuesto: 8080, 8888", first)
+        self.assertIn("[!] 4 issues encontrados", first)
+        self.assertIn("Hardening index: 40/100", first)
+        self.assertNotIn("Score:", first)
 
     def test_exploit_only_succeeds_on_open_ports(self):
         success = self.run_command("exploit log4shell")

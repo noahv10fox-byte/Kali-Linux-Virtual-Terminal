@@ -115,6 +115,8 @@ EXPLOITS = {
     },
 }
 
+SEVERITY_CVSS = {'CRITICAL': 9.8, 'HIGH': 8.1, 'MEDIUM': 6.5, 'LOW': 3.1}
+
 # Windows consoles default to a legacy code page where the box-drawing
 # characters below cannot be encoded and print() raises UnicodeEncodeError.
 # Write UTF-8 and replace anything the terminal cannot render.
@@ -1159,82 +1161,91 @@ UTILITARIOS:
         return output
     
     def cmd_ping(self, args: List[str]) -> str:
-        """Envía paquetes ICMP"""
+        """Envía paquetes ICMP al host resuelto por el modelo."""
         if not args:
             return "uso: ping [host]"
-        
+
         host = args[0]
-        address = self._simulate_ip()
+        address, _ports = self._host_profile(host)
         output = f"\nPING {host} ({address}) 56(84) bytes of data.\n"
         for i in range(4):
             output += f"64 bytes from {address}: icmp_seq={i+1} ttl={random.randint(50,64)} time={random.randint(1,100)}ms\n"
         output += f"\n--- {host} statistics ---\n"
         output += f"4 packets transmitted, 4 received, 0% packet loss, time {random.randint(100,500)}ms\n"
         return output
-    
+
+
     def cmd_traceroute(self, args: List[str]) -> str:
-        """Muestra la ruta a un host"""
+        """Muestra la ruta al host resuelto por el modelo."""
         if not args:
             return "uso: traceroute [host]"
-        
+
         host = args[0]
-        output = f"\ntraceroute to {host} ({self._simulate_ip()}), 30 hops max, 60 byte packets\n"
+        address, _ports = self._host_profile(host)
+        output = f"\ntraceroute to {host} ({address}), 30 hops max, 60 byte packets\n"
         for i in range(1, random.randint(8, 15)):
             output += f" {i}  router{i}.local ({self._simulate_ip()})  {random.randint(1,50)}ms  {random.randint(1,50)}ms  {random.randint(1,50)}ms\n"
         return output
-    
+
+
     def cmd_whois(self, args: List[str]) -> str:
-        """Información WHOIS"""
+        """Información WHOIS con fechas relativas al registro."""
         if not args:
             return "uso: whois [dominio]"
-        
+
         domain = args[0]
+        today = datetime.now()
+        created = datetime(2010, 1, 15)
+        expires = datetime(today.year + 1, 1, 15)
         output = f"\nDomain Name: {domain}\n"
-        output += f"Registry Domain ID: D{random.randint(100000000, 999999999)}-LROR\n"
+        output += f"Registry Domain ID: D{sum(ord(char) for char in domain) % 900000 + 100000}-LROR\n"
         output += "Registrar WHOIS Server: whois.registrar.com\n"
         output += "Registrar URL: http://www.registrar.com\n"
-        output += f"Updated Date: {datetime.now().strftime('%Y-%m-%d')}\n"
-        output += "Creation Date: 2010-01-15T10:20:00Z\n"
-        output += "Registry Expiry Date: 2025-01-15T10:20:00Z\n"
+        output += f"Updated Date: {today.strftime('%Y-%m-%d')}T00:00:00Z\n"
+        output += f"Creation Date: {created.strftime('%Y-%m-%d')}T10:20:00Z\n"
+        output += f"Registry Expiry Date: {expires.strftime('%Y-%m-%d')}T10:20:00Z\n"
         output += "Registrar: Registrar, Inc.\n"
-        output += "Admin Name: Admin Contact\n"
-        output += "Admin Email: admin@example.com\n"
+        output += f"Admin Email: admin@{domain}\n"
         return output
-    
+
+
     def cmd_dig(self, args: List[str]) -> str:
-        """Herramienta de consultas DNS"""
+        """Consulta DNS sobre la dirección resuelta por el modelo."""
         if not args:
             return "uso: dig [dominio]"
-        
+
         domain = args[0]
+        address, _ports = self._host_profile(domain)
         output = f"\n; <<>> DiG 9.16.1 <<>> {domain}\n"
-        output += f"; (1 server found)\n"
-        output += f";; global options: +cmd\n"
-        output += f";; Got answer:\n"
-        output += f";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 12345\n"
-        output += f"; flags: qr rd ra; QUERY: 1, ANSWER: 2, AUTHORITY: 3, ADDITIONAL: 4\n\n"
-        output += f";; QUESTION SECTION:\n"
+        output += "; (1 server found)\n"
+        output += ";; global options: +cmd\n"
+        output += ";; Got answer:\n"
+        output += f";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: {random.randint(1, 65535)}\n"
+        output += ";; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1\n\n"
+        output += ";; QUESTION SECTION:\n"
         output += f";{domain}.\t\t\tIN\tA\n\n"
-        output += f";; ANSWER SECTION:\n"
-        output += f"{domain}.\t300\tIN\tA\t{self._simulate_ip()}\n"
-        output += f"{domain}.\t300\tIN\tA\t{self._simulate_ip()}\n\n"
-        output += f";; Query time: {random.randint(1,50)} msec\n"
-        output += f";; SERVER: 8.8.8.8#53({self._simulate_ip()})\n"
+        output += ";; ANSWER SECTION:\n"
+        output += f"{domain}.\t300\tIN\tA\t{address}\n\n"
+        output += f";; Query time: {random.randint(1, 50)} msec\n"
+        output += ";; SERVER: 8.8.8.8#53(8.8.8.8)\n"
         return output
-    
+
+
     def cmd_nslookup(self, args: List[str]) -> str:
-        """Consulta de resolución de nombres"""
+        """Consulta de resolución de nombres sobre el modelo."""
         if not args:
             return "uso: nslookup [dominio]"
-        
+
         domain = args[0]
-        output = f"\nServer: 8.8.8.8\n"
-        output += f"Address: 8.8.8.8#53\n\n"
-        output += f"Non-authoritative answer:\n"
+        address, _ports = self._host_profile(domain)
+        output = "\nServer: 8.8.8.8\n"
+        output += "Address: 8.8.8.8#53\n\n"
+        output += "Non-authoritative answer:\n"
         output += f"Name: {domain}\n"
-        output += f"Address: {self._simulate_ip()}\n"
+        output += f"Address: {address}\n"
         return output
-    
+
+
     def cmd_iptables(self, args: List[str]) -> str:
         """Administración de firewall"""
         if not args:
@@ -2563,33 +2574,73 @@ msf > """
         return output
 
     def cmd_lynis(self, args: List[str]) -> str:
-        """Auditoría de seguridad del sistema"""
-        output = f"\n================================================================================\n"
-        output += f"  Lynis 3.{random.randint(0, 9)}.{random.randint(0, 9)} - Linux Auditing Tool\n"
-        output += f"================================================================================\n"
-        output += f"[+] Boot loader audit\n"
-        output += f"[+] Filesystems audit\n"
-        output += f"[+] Secure boot verification\n"
-        output += f"[+] Hard disk verification\n"
-        output += f"[+] USB devices scan\n"
-        output += f"[+] Kernel audit\n"
-        output += f"[+] System controls audit\n"
-        output += f"[+] Core dump configuration\n"
-        output += f"[+] Memory management audit\n"
-        output += f"[+] Process accounting audit\n"
-        output += f"[+] Auditing frameworks audit\n"
-        output += f"[+] Boot loader audit\n"
-        output += f"[+] Grub bootloader protection\n"
-        output += f"[+] Filesystem integrity checking audit\n"
-        output += f"[+] SELinux status check\n"
-        output += f"[+] Execution of SELinux status tool\n"
-        output += f"[+] Apache, Nginx and other web servers audit\n"
-        output += f"[!] Issue: SSH remote root login enabled\n"
-        output += f"[!] Issue: SSH password authentication enabled\n"
-        output += f"[!] Issue: Weak SSL/TLS configuration\n"
-        output += f"[+] Score: {random.randint(40, 90)}/100\n"
+        """Auditoría de seguridad del sistema simulado."""
+        checks = []
+        score = 100
+        processes = self.vm.processes
+        users = self.vm.users
+        ports = sorted(self.vm.open_ports)
+
+        checks.append(('[+]', 'Boot loader audit'))
+        checks.append(('[+]', 'Filesystems audit'))
+        checks.append(('[+]', f'Usuarios auditados: {", ".join(sorted(users))}'))
+
+        if 'sshd' in processes:
+            checks.append(('[+]', 'SSH daemon audit'))
+            if 'root' in users and users['root'].get('password'):
+                checks.append(('[!]', 'Issue: SSH remote root login enabled'))
+                score -= 20
+            if any(account.get('password') for account in users.values()):
+                checks.append(('[!]', 'Issue: SSH password authentication enabled'))
+                score -= 10
+        else:
+            checks.append(('[+]', 'SSH daemon no está en ejecución'))
+
+        web_ports = [port for port in ports if NMAP_SERVICES.get(port) in ('http', 'https', 'http-proxy', 'http-alt')]
+        if web_ports:
+            checks.append(('[+]', 'Apache, Nginx and other web servers audit'))
+            checks.append(('[+]', f'Servidores web detectados: {", ".join(str(port) for port in web_ports)}'))
+            if 443 not in web_ports:
+                checks.append(('[!]', 'Issue: servicio web sin HTTPS'))
+                score -= 15
+            else:
+                checks.append(('[+]', 'HTTPS configurado en el puerto 443'))
+            exposed = [port for port in web_ports if port in (8080, 8888)]
+            if exposed:
+                checks.append(('[!]', f'Issue: servicio HTTP alternativo expuesto: {", ".join(str(port) for port in exposed)}'))
+                score -= 5 * len(exposed)
+        else:
+            checks.append(('[+]', 'Sin servicios web que auditar'))
+
+        db_ports = [port for port in ports if NMAP_SERVICES.get(port) in ('mysql', 'postgresql')]
+        if db_ports:
+            checks.append(('[!]', f'Issue: base de datos accesible desde la red: {", ".join(str(port) for port in db_ports)}'))
+            score -= 10 * len(db_ports)
+        else:
+            checks.append(('[+]', 'Sin motores de base de datos expuestos'))
+
+        non_root_uid0 = [
+            name for name, account in users.items()
+            if account.get('uid') == 0 and name != 'root'
+        ]
+        if non_root_uid0:
+            checks.append(('[!]', f'Issue: cuentas con UID 0: {", ".join(sorted(non_root_uid0))}'))
+            score -= 30
+        else:
+            checks.append(('[+]', 'Solo root tiene UID 0'))
+
+        score = max(0, min(100, score))
+        issues = sum(1 for prefix, _message in checks if prefix == '[!]')
+        output = "\n" + "=" * 80 + "\n"
+        output += "  Lynis 3.0.9 - Linux Auditing Tool\n"
+        output += "=" * 80 + "\n"
+        for prefix, message in checks:
+            output += f"{prefix} {message}\n"
+        output += f"\n[!] {issues} issues encontrados\n"
+        output += f"[+] Hardening index: {score}/100\n"
         return output
-    
+
+
     def cmd_chkrootkit(self, args: List[str]) -> str:
         """Detector de rootkits"""
         output = f"\nCHKROOTKIT version {random.randint(0, 2)}.{random.randint(0, 9)}.{random.randint(0, 9)} (c) 1997-2023\n"
@@ -2672,32 +2723,77 @@ msf > """
         output += f"{'50125':<10} {'Cross-Site Scripting':<50} {'XSS':<10}\n"
         return output
     
+    def _search_exploits(self, query: str, title_only: bool = False) -> List[Tuple[str, Dict[str, Any]]]:
+        """Filtra el catálogo de exploits por CVE, nombre, servicio o puerto."""
+        terms = query.lower().split()
+        results = []
+        for name, info in sorted(self.vm.exploits.items()):
+            fields = [name.lower(), info['cve'].lower(), info['description'].lower()]
+            if not title_only:
+                fields.extend([info['service'].lower(), str(info['port'])])
+            haystack = ' '.join(fields)
+            if terms and all(term in haystack for term in terms):
+                results.append((name, info))
+        return results
+
     def cmd_cve_search(self, args: List[str]) -> str:
-        """Búsqueda CVE"""
-        if not args:
-            return "uso: cve-search [CVE-ID/producto]"
-        
-        output = f"\nCVE Search Results:\n"
-        output += f"CVE-{datetime.now().year}-{random.randint(10000, 99999)}\n"
-        output += f"Description: {' '.join(args)}\n"
-        output += f"Severity: High\n"
-        output += f"CVSS Score: {round(random.uniform(7.0, 10.0), 1)}\n"
+        """Consulta el catálogo de CVEs del modelo por identificador o servicio."""
+        usage = "uso: cve-search [-p producto|-c CVE] [búsqueda]"
+        query_parts = []
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token in ('-p', '--product', '-c', '--cve', '-f', '--fulltext'):
+                if index + 1 >= len(args):
+                    return f"cve-search: falta el valor de {token}\n{usage}"
+                query_parts.append(args[index + 1])
+                index += 2
+                continue
+            query_parts.append(token)
+            index += 1
+        if not query_parts:
+            return usage
+
+        query = ' '.join(query_parts).strip()
+        results = self._search_exploits(query)
+        if not results:
+            return f"[!] No hay CVEs en el catálogo para: {query}"
+
+        output = f"\nCVE Search Results ({len(results)})\n"
+        for name, info in results:
+            cvss = SEVERITY_CVSS.get(info['severity'], 0.0)
+            output += f"\n{info['cve']}\n"
+            output += f"  Descripción: {info['description']}\n"
+            output += f"  Servicio: {info['service']} ({info['port']})\n"
+            output += f"  Exploit: {name}\n"
+            output += f"  Severidad: {info['severity']}\n"
+            output += f"  CVSS: {cvss}\n"
         return output
-    
+
     def cmd_searchsploit(self, args: List[str]) -> str:
-        """Buscar en Exploit-DB local"""
-        if not args:
-            return "uso: searchsploit [búsqueda]"
-        
-        output = f"\nSearchsploit Results:\n"
-        output += f"  Exploit Title                          Path\n"
-        output += f"─ ────────────────────────────────────── ────────────────────────────\n"
-        output += f"  {' '.join(args) + ' RCE':<40} /usr/share/exploitdb/exploits/...\n"
-        output += f"  {' '.join(args) + ' XSS':<40} /usr/share/exploitdb/exploits/...\n"
-        output += f"  {' '.join(args) + ' SQLi':<40} /usr/share/exploitdb/exploits/...\n"
+        """Busca en el catálogo local de exploits del modelo."""
+        title_only = any(token in ('-t', '--title') for token in args)
+        terms = [token for token in args if token not in ('-t', '--title')]
+        if not terms:
+            return "uso: searchsploit [-t] [CVE|servicio|producto]"
+
+        query = ' '.join(terms)
+        results = self._search_exploits(query, title_only)
+        output = "\nSearchsploit Results\n"
+        output += "-" * 40 + " " + "-" * 40 + "\n"
+        output += f" {'Exploit Title':<38} | Path\n"
+        output += "-" * 40 + " " + "-" * 40 + "\n"
+        for name, info in results:
+            title = f"{info['description']} ({info['cve']})"
+            path = f"/usr/share/exploitdb/exploits/{info['service']}/{name}"
+            output += f" {title:<38} | {path}\n"
+        if not results:
+            output += " Sin resultados\n"
+        output += "-" * 40 + " " + "-" * 40 + "\n"
+        output += f"[*] {len(results)} resultado(s) para: {query}\n"
         return output
-    
-    # ==================== COMANDOS PERSONALIZADOS ====================
+
+
     
     def cmd_tools(self, args: List[str]) -> str:
         """Lista todas las herramientas disponibles"""
