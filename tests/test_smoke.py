@@ -430,6 +430,39 @@ class SecurityToolTests(unittest.TestCase):
         )
         self.assertIn("modo no soportado", self.run_command("hashcat -m 9999 /etc/shadow"))
 
+    def test_sqlmap_uses_the_model_and_the_parameter_wordlist(self):
+        self.run_command("echo id > /root/params.txt")
+        self.run_command("echo page >> /root/params.txt")
+        output = self.run_command(
+            "sqlmap -u http://localhost/item.php --params /root/params.txt"
+        )
+        self.assertIn("Servicio HTTP detectado en localhost (127.0.0.1:80)", output)
+        self.assertIn("Parámetro vulnerable encontrado: 'id'", output)
+        self.assertNotIn("'page'", output)
+        self.assertIn("SGBD: MySQL", output)
+        self.assertIn("Base de datos actual: webapp_db", output)
+        users = self.run_command("sqlmap -u http://localhost/login.php --users")
+        self.assertIn("root (uid=0)", users)
+        self.assertIn("kali (uid=1000)", users)
+        self.assertNotIn("admin (uid=1)", users)
+        passwords = self.run_command("sqlmap -u http://localhost/login.php --passwords")
+        self.assertIn("root: toor", passwords)
+        self.assertIn("kali: kali", passwords)
+        self.assertNotIn("mysql: password", passwords)
+        dbs = self.run_command("sqlmap -u http://localhost/login.php --dbs")
+        self.assertIn("Base de datos        : 'webapp_db'", dbs)
+        self.assertIn("Base de datos        : 'information_schema'", dbs)
+        self.assertNotIn("'admin_db'", dbs)
+
+    def test_sqlmap_requires_a_parameter_source(self):
+        empty = self.run_command("sqlmap -u http://localhost/item.php")
+        self.assertIn("No se encontraron parámetros que probar", empty)
+        self.run_command("echo id > /root/params.txt")
+        query = self.run_command("sqlmap -u 'http://localhost/item.php?name=1'")
+        self.assertIn("Parámetro vulnerable encontrado: 'name'", query)
+        missing = self.run_command("sqlmap -u http://localhost/item.php --params /no-existe.txt")
+        self.assertIn("no se encontró el archivo de parámetros", missing)
+
     def test_exploit_only_succeeds_on_open_ports(self):
         success = self.run_command("exploit log4shell")
         self.assertIn("CVE-2021-44228", success)

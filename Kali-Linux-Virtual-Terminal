@@ -23,6 +23,7 @@ import hashlib
 import html
 import re
 import shlex
+import urllib.parse
 
 # Puertos, servicios y exploits del modelo simulado. nmap, hydra y exploit
 # leen de aquí para que sus resultados coincidan con netstat/ss, con los
@@ -575,6 +576,7 @@ class KaliLinuxVM:
             'kali': {'password': 'kali', 'uid': 1000, 'gid': 1000, 'home': '/home/kali'},
         }
         self.groups = {0: 'root', 1000: 'kali'}
+        self.databases = ['information_schema', 'mysql', 'webapp_db']
         self.current_user = 'root'
         self.logged_in = False
         self.command_history = []
@@ -1915,23 +1917,120 @@ msf > """
         output += "\\x8b\\x52\\x0c\\x8b\\x52\\x14\\x8b\\x72\\x28\\x0f\\xb7\\x4a\\x26\\x31\\xff\\\n"
         return output
     
+    def _parse_sqlmap_args(self, args: List[str]) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Valida -u/-p/--params y deja la acción de enumeración."""
+        usage = (
+            "uso: sqlmap -u [URL] [-p parámetro] [--params archivo] "
+            "[--dbs|--users|--passwords]"
+        )
+        url: Optional[str] = None
+        param: Optional[str] = None
+        params_file: Optional[str] = None
+        action: Optional[str] = None
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token in ('-u', '-p', '--params'):
+                if index + 1 >= len(args):
+                    return {}, f"sqlmap: falta el valor de {token}\n{usage}"
+                value = args[index + 1]
+                if token == '-u':
+                    url = value
+                elif token == '-p':
+                    param = value
+                else:
+                    params_file = value
+                index += 2
+                continue
+            if token in ('--dbs', '--users', '--passwords'):
+                action = token[2:]
+                index += 1
+                continue
+            if token.startswith('-'):
+                index += 1
+                continue
+            if url is None:
+                url = token
+            index += 1
+        if url is None:
+            return {}, usage
+        return {
+            'url': url,
+            'param': param,
+            'params_file': params_file,
+            'action': action,
+        }, None
+
     def cmd_sqlmap(self, args: List[str]) -> str:
-        """Herramienta de inyección SQL"""
-        if not args:
-            return "uso: sqlmap -u [URL] [opciones]"
-        
-        output = f"\n{datetime.now().strftime('%H:%M:%S')} [*] Iniciando sqlmap...\n"
-        output += f"{datetime.now().strftime('%H:%M:%S')} [!] Objetivo URL: {args[-1] if args else 'URL'}\n"
-        output += f"{datetime.now().strftime('%H:%M:%S')} [*] Analizando parámetros de entrada...\n"
-        output += f"{datetime.now().strftime('%H:%M:%S')} [+] Parámetro vulnerable encontrado: 'id'\n"
-        output += f"{datetime.now().strftime('%H:%M:%S')} [+] SGBD: MySQL 5.7.30\n"
-        output += f"{datetime.now().strftime('%H:%M:%S')} [+] Base de datos actual: webapp_db\n"
-        output += f"{datetime.now().strftime('%H:%M:%S')} [*] Enumerando bases de datos...\n"
-        output += f"Base de datos        : 'information_schema'\n"
-        output += f"Base de datos        : 'mysql'\n"
-        output += f"Base de datos        : 'webapp_db'\n"
+        """Inyección SQL contra el perfil HTTP y los datos del modelo."""
+        parsed, error = self._parse_sqlmap_args(args)
+        if error:
+            return error
+
+        url = parsed['url']
+        parts = urllib.parse.urlparse(url if '://' in url else 'http://' + url)
+        if not parts.hostname:
+            return f"sqlmap: URL inválida: {url}"
+
+        host = parts.hostname
+        address, ports = self._host_profile(host)
+        http_ports = [port for port in ports if port in (80, 443, 8080)]
+        stamp = datetime.now().strftime('%H:%M:%S')
+
+        output = f"\n{stamp} [*] Iniciando sqlmap...\n"
+        output += f"{stamp} [!] Objetivo URL: {url}\n"
+        if not http_ports:
+            output += f"{stamp} [!] No se encontró un servicio HTTP en {host} ({address})\n"
+            return output
+        output += f"{stamp} [*] Servicio HTTP detectado en {host} ({address}:{http_ports[0]})\n"
+
+        action = parsed['action']
+        if action == 'users':
+            output += f"{stamp} [*] Enumerando usuarios...\n"
+            for user, record in sorted(self.vm.users.items(), key=lambda item: item[1]['uid']):
+                output += f"{stamp} [+] {user} (uid={record['uid']})\n"
+            return output
+        if action == 'passwords':
+            output += f"{stamp} [*] Volcando contraseñas...\n"
+            for user, record in sorted(self.vm.users.items(), key=lambda item: item[1]['uid']):
+                output += f"{stamp} [+] {user}: {record['password']}\n"
+            return output
+        if action == 'dbs':
+            output += f"{stamp} [*] Enumerando bases de datos...\n"
+            for database in sorted(self.vm.databases):
+                output += f"Base de datos        : '{database}'\n"
+            return output
+
+        candidates: List[str] = []
+        if parsed['param']:
+            candidates = [parsed['param']]
+        elif parsed['params_file']:
+            candidates, error = self._read_wordlist(parsed['params_file'], 'parámetros', 'sqlmap')
+            if error:
+                return error
+        else:
+            candidates = list(urllib.parse.parse_qs(parts.query))
+        if not candidates:
+            output += f"{stamp} [-] No se encontraron parámetros que probar (usa -p o --params)\n"
+            return output
+
+        output += f"{stamp} [*] Analizando parámetros de entrada...\n"
+        output += f"{stamp} [+] Parámetro vulnerable encontrado: '{candidates[0]}'\n"
+        if 3306 in ports:
+            output += f"{stamp} [+] SGBD: {NMAP_VERSIONS['mysql']}\n"
+        else:
+            output += f"{stamp} [+] SGBD: MySQL >= 5.0\n"
+        databases = [
+            name for name in sorted(self.vm.databases)
+            if name not in ('information_schema', 'mysql')
+        ]
+        if databases:
+            output += f"{stamp} [+] Base de datos actual: {databases[0]}\n"
+        output += f"{stamp} [*] Enumerando bases de datos...\n"
+        for database in sorted(self.vm.databases):
+            output += f"Base de datos        : '{database}'\n"
         return output
-    
+
     def _read_wordlist(self, path: str, label: str, tool: str = 'hydra') -> Tuple[List[str], Optional[str]]:
         """Lee una lista de palabras del sistema de archivos virtual."""
         node = self.vm.filesystem.get_node(path)
@@ -2737,7 +2836,7 @@ msf > """
         return results
 
     def cmd_crack(self, args: List[str]) -> str:
-        """Cracking de hashes reales contra una wordlist virtual."""
+        """Cracking de hashes reales con el motor compartido y la wordlist."""
         parsed, error = self._parse_crack_args(args)
         if error:
             return error
@@ -2746,48 +2845,26 @@ msf > """
             return error
 
         hash_file = parsed['file']
-        algorithm = parsed['algorithm']
-        if self.vm.filesystem.normalize(hash_file) == '/etc/shadow':
-            # El shadow simulado contiene los usuarios reales del modelo.
-            algorithm = algorithm or 'sha512'
-            entries = [
-                (user, self._hash_value(record['password'], algorithm))
-                for user, record in sorted(self.vm.users.items())
-            ]
-        else:
-            lines, error = self._read_wordlist(hash_file, 'hashes', 'crack')
-            if error:
-                return error
-            entries = []
-            for line in lines:
-                if ':' in line:
-                    user, digest = line.split(':', 1)
-                    entries.append((user, digest.strip()))
-                else:
-                    entries.append((None, line.strip()))
+        entries, algorithm, error = self._load_hash_entries(
+            hash_file, parsed['algorithm'], 'crack'
+        )
+        if error:
+            return error
+        results = self._crack_hash_entries(entries, words, algorithm)
 
         output = f"\n[*] Iniciando cracking de: {hash_file}\n"
         output += f"[*] Tipo de hash: {algorithm or 'auto'}\n"
         output += f"[*] Usando diccionario: {parsed['wordlist']} ({len(words)} palabras)\n"
         output += "[+] Iniciando intentos...\n"
-
-        tables: Dict[str, Dict[str, str]] = {}
         cracked = 0
-        for position, (user, digest) in enumerate(entries, start=1):
-            label = user or f"Hash {position}"
-            kind = algorithm or self._detect_hash_type(digest)
-            if kind is None:
+        for label, kind, digest, plaintext in results:
+            if kind == 'desconocido':
                 output += f"[-] {label}: algoritmo no reconocido\n"
-                continue
-            if kind not in tables:
-                tables[kind] = {self._hash_value(word, kind): word for word in words}
-            plaintext = tables[kind].get(digest.lower())
-            if plaintext is not None:
+            elif plaintext is not None:
                 cracked += 1
                 output += f"[+] {label}: {plaintext}\n"
             else:
                 output += f"[-] {label}: hash no encontrado\n"
-
         output += f"[+] {cracked} de {len(entries)} hashes cracked\n"
         return output
 
