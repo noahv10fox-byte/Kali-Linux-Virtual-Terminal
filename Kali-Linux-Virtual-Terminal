@@ -548,6 +548,14 @@ GOBUSTER_STATUS = {
     '.git': 403,
 }
 
+NIKTO_STATUS_LABELS = {
+    200: 'accesible',
+    301: 'redirección permanente',
+    302: 'redirección temporal',
+    401: 'requiere autenticación',
+    403: 'acceso denegado',
+}
+
 HASH_FUNCTIONS = {
     'md5': hashlib.md5,
     'sha1': hashlib.sha1,
@@ -2330,25 +2338,94 @@ msf > """
         """Suite de pruebas web"""
         return "Iniciando Burp Suite Community Edition...\nCargando interfaz gráfica..."
     
+    def _parse_nikto_args(self, args: List[str]) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Valida -h/-p/-w y resuelve host, puerto y wordlist."""
+        usage = "uso: nikto -h [host|URL] [-p puerto] [-w wordlist]"
+        host: Optional[str] = None
+        port: Optional[int] = None
+        wordlist = '/usr/share/wordlists/common.txt'
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token in ('-h', '--host', '-p', '--port', '-w', '--wordlist'):
+                if index + 1 >= len(args):
+                    return {}, f"nikto: falta el valor de {token}\n{usage}"
+                value = args[index + 1]
+                if token in ('-h', '--host'):
+                    host = value
+                elif token in ('-w', '--wordlist'):
+                    wordlist = value
+                else:
+                    try:
+                        port = int(value)
+                    except ValueError:
+                        return {}, f"nikto: puerto inválido: {value}"
+                index += 2
+                continue
+            if token.startswith('-'):
+                index += 1
+                continue
+            if host is None:
+                host = token
+            index += 1
+        if host is None:
+            return {}, usage
+        return {'host': host, 'port': port, 'wordlist': wordlist}, None
+
     def cmd_nikto(self, args: List[str]) -> str:
-        """Scanner de vulnerabilidades web"""
-        if not args:
-            return "uso: nikto -h [host] [opciones]"
-        
+        """Scanner web sobre el perfil de host y la wordlist de rutas."""
+        parsed, error = self._parse_nikto_args(args)
+        if error:
+            return error
+
+        raw_host = parsed['host']
+        parts = urllib.parse.urlparse(raw_host if '://' in raw_host else 'http://' + raw_host)
+        if not parts.hostname:
+            return f"nikto: host inválido: {raw_host}"
+        host = parts.hostname
+        address, ports = self._host_profile(host)
+        http_ports = [port for port in ports if port in (80, 443, 8080)]
+
+        port = parsed['port']
+        if port is not None:
+            if port not in ports:
+                return f"nikto: el puerto {port} no está abierto en {host}"
+            if NMAP_SERVICES.get(port) not in ('http', 'https', 'http-proxy', 'http-alt'):
+                return f"nikto: el puerto {port} no ofrece HTTP"
+        elif http_ports:
+            port = http_ports[0]
+        else:
+            return f"nikto: no se encontró un servicio HTTP en {host} ({address})"
+
+        entries, error = self._read_wordlist(parsed['wordlist'], 'rutas', 'nikto')
+        if error:
+            return error
+
+        service = NMAP_SERVICES.get(port, 'http')
         output = f"\n- Nikto v2.5.0\n"
-        output += f"+ Target IP: {self._simulate_ip()}\n"
-        output += f"+ Target Hostname: {args[-1] if args else 'host'}\n"
-        output += f"+ Target Port: 80\n"
+        output += f"+ Target IP: {address}\n"
+        output += f"+ Target Hostname: {host}\n"
+        output += f"+ Target Port: {port}\n"
         output += f"+ Start Time: {self.cmd_date([])}\n"
-        output += f"- Nikto v2.5.0\n"
-        output += f"+ No CGI Directories found (use '-C all' to force check all possible dirs)\n"
-        output += f"+ Apache/2.4.41 appears to be outdated (current is at least Apache/2.4.54)\n"
-        output += f"+ /index.php: The anti-clickjacking X-Frame-Options header is missing\n"
-        output += f"+ /index.php: The X-Content-Type-Options header is missing\n"
-        output += f"+ /admin/: Admin panel found\n"
-        output += f"+ 1 host(s) tested\n"
+        version = NMAP_VERSIONS.get(service)
+        if version:
+            output += f"+ Server: {version}\n"
+
+        found = 0
+        for entry in entries:
+            name = entry.strip().strip('/')
+            if not name:
+                continue
+            status = GOBUSTER_STATUS.get(name.lower())
+            if status is None:
+                continue
+            found += 1
+            label = NIKTO_STATUS_LABELS.get(status, 'respuesta')
+            output += f"+ /{name}: HTTP {status} ({label})\n"
+        output += f"+ {len(entries)} rutas probadas, {found} hallazgos\n"
+        output += "+ 1 host(s) tested\n"
         return output
-    
+
     def _parse_gobuster_args(self, args: List[str]) -> Tuple[Dict[str, Any], Optional[str]]:
         """Valida -u/-w; sin -w usa la wordlist web del sistema."""
         usage = "uso: gobuster dir -u [URL] [-w wordlist]"

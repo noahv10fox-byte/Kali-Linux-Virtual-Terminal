@@ -463,6 +463,28 @@ class SecurityToolTests(unittest.TestCase):
         missing = self.run_command("sqlmap -u http://localhost/item.php --params /no-existe.txt")
         self.assertIn("no se encontró el archivo de parámetros", missing)
 
+    def test_nikto_uses_the_host_profile_and_the_route_wordlist(self):
+        self.run_command("echo admin > /root/rutas.txt")
+        self.run_command("echo config >> /root/rutas.txt")
+        self.run_command("echo inexistente >> /root/rutas.txt")
+        output = self.run_command("nikto -h localhost -w /root/rutas.txt")
+        self.assertIn("Target IP: 127.0.0.1", output)
+        self.assertIn("Target Port: 80", output)
+        self.assertIn("Server: Apache httpd 2.4.57", output)
+        self.assertIn("+ /admin: HTTP 200 (accesible)", output)
+        self.assertIn("+ /config: HTTP 403 (acceso denegado)", output)
+        self.assertNotIn("/inexistente", output)
+        self.assertIn("+ 3 rutas probadas, 2 hallazgos", output)
+        self.assertIn("+ 1 host(s) tested", output)
+        default = self.run_command("nikto -h localhost")
+        self.assertIn("+ /admin: HTTP 200", default)
+        self.assertNotIn("No CGI Directories found", default)
+        self.assertNotIn("The X-Frame-Options header is missing", default)
+        closed = self.run_command("nikto -h localhost -p 22")
+        self.assertIn("no ofrece HTTP", closed)
+        missing = self.run_command("nikto -h localhost -w /no-existe.txt")
+        self.assertIn("no se encontró el archivo de rutas", missing)
+
     def test_exploit_only_succeeds_on_open_ports(self):
         success = self.run_command("exploit log4shell")
         self.assertIn("CVE-2021-44228", success)
