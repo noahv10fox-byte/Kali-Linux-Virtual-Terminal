@@ -554,6 +554,15 @@ HASH_FUNCTIONS = {
     'sha512': hashlib.sha512,
 }
 
+HASHCAT_MODES = {'0': 'md5', '100': 'sha1', '1400': 'sha256', '1700': 'sha512'}
+
+JOHN_FORMATS = {
+    'raw-md5': 'md5',
+    'raw-sha1': 'sha1',
+    'raw-sha256': 'sha256',
+    'raw-sha512': 'sha512',
+}
+
 class KaliLinuxVM:
     """Clase principal de la máquina virtual Kali Linux"""
     
@@ -2027,35 +2036,137 @@ msf > """
         output += "0 of 1 target completed, 0 valid passwords found\n"
         return output
 
+    def _parse_hashcat_args(self, args: List[str]) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Valida -m/-a y resuelve archivo de hashes y wordlist."""
+        usage = "uso: hashcat -m [0|100|1400|1700] [archivo_hashes] [wordlist]"
+        algorithm: Optional[str] = None
+        wordlist = '/usr/share/wordlists/rockyou.txt'
+        positional: List[str] = []
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token in ('-m', '--hash-type'):
+                if index + 1 >= len(args):
+                    return {}, f"hashcat: falta el valor de {token}\n{usage}"
+                mode = args[index + 1]
+                if mode not in HASHCAT_MODES:
+                    return {}, f"hashcat: modo no soportado: {mode} (usa 0, 100, 1400, 1700)"
+                algorithm = HASHCAT_MODES[mode]
+                index += 2
+                continue
+            if token in ('-a', '--attack-mode', '-w', '--workload-profile'):
+                if index + 1 >= len(args):
+                    return {}, f"hashcat: falta el valor de {token}\n{usage}"
+                index += 2
+                continue
+            if token in ('-O', '--optimized-kernel-enable', '--force'):
+                index += 1
+                continue
+            if not token.startswith('-'):
+                positional.append(token)
+            index += 1
+        if not positional:
+            return {}, usage
+        if len(positional) > 1:
+            wordlist = positional[1]
+        return {'file': positional[0], 'algorithm': algorithm, 'wordlist': wordlist}, None
+
     def cmd_hashcat(self, args: List[str]) -> str:
-        """Acelerador de cracking GPU"""
-        if not args:
-            return "uso: hashcat -a [ataque] -m [tipo_hash] [archivo_hashes] [wordlist]"
-        
-        output = f"\nhashcat (v6.2.6) starting\n"
-        output += f"* Device #1: CPU, {random.randint(4, 16)} compute cores, 8192/8192 MB allocatable memory\n"
-        output += f"Hash type           : MD5\n"
-        output += f"Hash target file    : hashes.txt\n"
-        output += f"Words from dict    : {random.randint(1000, 1000000)}\n"
-        output += f"Started             : {self.cmd_date([])}\n"
-        output += f"Progress            : {random.randint(1, 100)}% ({random.randint(0, 1000)}/{random.randint(1000, 1000000)})\n"
-        output += f"Cracked             : {random.randint(0, 50)} hashes\n"
+        """hashcat: recupera hashes reales con la wordlist indicada."""
+        parsed, error = self._parse_hashcat_args(args)
+        if error:
+            return error
+        words, error = self._read_wordlist(parsed['wordlist'], 'wordlist', 'hashcat')
+        if error:
+            return error
+        entries, algorithm, error = self._load_hash_entries(parsed['file'], parsed['algorithm'], 'hashcat')
+        if error:
+            return error
+
+        results = self._crack_hash_entries(entries, words, algorithm)
+        recovered = sum(1 for _, _, _, plaintext in results if plaintext is not None)
+        total = len(entries)
+        percent = (recovered / total * 100) if total else 0.0
+
+        output = "\nhashcat (v6.2.6) starting\n\n"
+        output += f"* Device #1: CPU, {random.randint(4, 16)} compute cores, 8192/8192 MB allocatable memory\n\n"
+        output += f"Hash target file: {parsed['file']}\n"
+        output += f"Words from dict: {len(words)}\n\n"
+        for label, kind, digest, plaintext in results:
+            if plaintext is not None:
+                output += f"{digest}:{plaintext}\n"
+        output += "\nSession..........: hashcat\n"
+        status = 'Cracked' if total and recovered == total else 'Exhausted'
+        output += f"Status...........: {status}\n"
+        output += f"Recovered........: {recovered}/{total} ({percent:.1f}%) Digests\n"
+        output += f"Progress.........: {len(words)}/{len(words)} (100.00%)\n"
         return output
-    
+
+    def _parse_john_args(self, args: List[str]) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Valida el archivo y resuelve formato y wordlist de john."""
+        usage = "uso: john [archivo_hashes] [--format raw-md5|raw-sha1|raw-sha256|raw-sha512] [--wordlist archivo]"
+        hash_file: Optional[str] = None
+        algorithm: Optional[str] = None
+        wordlist = '/usr/share/wordlists/rockyou.txt'
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token.startswith('--format='):
+                value = token.split('=', 1)[1].lower()
+                algorithm = JOHN_FORMATS.get(value, value if value in HASH_FUNCTIONS else None)
+                if algorithm is None:
+                    return {}, f"john: formato no soportado: {value}"
+            elif token.startswith('--wordlist='):
+                wordlist = token.split('=', 1)[1]
+            elif token in ('--format', '--wordlist'):
+                if index + 1 >= len(args):
+                    return {}, f"john: falta el valor de {token}\n{usage}"
+                value = args[index + 1]
+                if token == '--wordlist':
+                    wordlist = value
+                else:
+                    algorithm = JOHN_FORMATS.get(
+                        value.lower(), value.lower() if value.lower() in HASH_FUNCTIONS else None
+                    )
+                    if algorithm is None:
+                        return {}, f"john: formato no soportado: {value}"
+                index += 2
+                continue
+            elif not token.startswith('-') and hash_file is None:
+                hash_file = token
+            index += 1
+        if hash_file is None:
+            return {}, usage
+        return {'file': hash_file, 'algorithm': algorithm, 'wordlist': wordlist}, None
+
     def cmd_john(self, args: List[str]) -> str:
-        """John the Ripper - Cracking de contraseñas"""
-        if not args:
-            return "uso: john [archivo_hashes] [opciones]"
-        
-        output = f"\nJohn the Ripper [{random.randint(1, 3)}] 1.9.0 (c) 1996-2023\n"
-        output += f"Loaded 5 password hashes with 5 different salts (sha512crypt, crypt(3) $6$ [SHA512 {random.randint(1000, 10000)} iterations])\n"
-        output += f"Press 'q' to abort, almost any other key for status\n"
-        output += f"Pass:root           (root)\n"
-        output += f"Pass:test123        (admin)\n"
-        output += f"Pass:password       (user)\n"
-        output += f"3 password hashes cracked\n"
+        """John the Ripper: contrasta hashes reales con la wordlist."""
+        parsed, error = self._parse_john_args(args)
+        if error:
+            return error
+        words, error = self._read_wordlist(parsed['wordlist'], 'wordlist', 'john')
+        if error:
+            return error
+        entries, algorithm, error = self._load_hash_entries(parsed['file'], parsed['algorithm'], 'john')
+        if error:
+            return error
+
+        results = self._crack_hash_entries(entries, words, algorithm)
+        cracked = sum(1 for _, _, _, plaintext in results if plaintext is not None)
+
+        output = "\nJohn the Ripper 1.9.0-jumbo-1 (c) 1996-2023\n"
+        output += f"Loaded {len(entries)} password hashes (raw-{algorithm or 'auto'})\n"
+        output += "Press 'q' or Ctrl-C to abort, almost any other key for status\n"
+        for label, kind, digest, plaintext in results:
+            if plaintext is not None:
+                output += f"{plaintext:<16} ({label})\n"
+        for label, kind, digest, plaintext in results:
+            if plaintext is None:
+                output += f"0:00:00:00 - {label}: hash no encontrado\n"
+        output += f"{cracked} password hashes cracked ({cracked} of {len(entries)})\n"
+        output += "Session completed.\n"
         return output
-    
+
     def cmd_aircrack_ng(self, args: List[str]) -> str:
         """Suite de cracking WiFi"""
         if not args:
@@ -2581,6 +2692,49 @@ msf > """
         if algorithm is not None and algorithm not in HASH_FUNCTIONS:
             return {}, f"crack: algoritmo no soportado: {algorithm} (usa {', '.join(sorted(HASH_FUNCTIONS))})"
         return {'file': hash_file, 'algorithm': algorithm, 'wordlist': wordlist}, None
+
+    def _load_hash_entries(
+        self, hash_file: str, algorithm: Optional[str], tool: str
+    ) -> Tuple[List[Tuple[Optional[str], str]], Optional[str], Optional[str]]:
+        """Carga (usuario, digest) del archivo o del shadow del modelo."""
+        if self.vm.filesystem.normalize(hash_file) == '/etc/shadow':
+            algorithm = algorithm or 'sha512'
+            entries = [
+                (user, self._hash_value(record['password'], algorithm))
+                for user, record in sorted(self.vm.users.items())
+            ]
+            return entries, algorithm, None
+        lines, error = self._read_wordlist(hash_file, 'hashes', tool)
+        if error:
+            return [], algorithm, error
+        entries = []
+        for line in lines:
+            if ':' in line:
+                user, digest = line.split(':', 1)
+                entries.append((user, digest.strip()))
+            else:
+                entries.append((None, line.strip()))
+        return entries, algorithm, None
+
+    def _crack_hash_entries(
+        self,
+        entries: List[Tuple[Optional[str], str]],
+        words: List[str],
+        algorithm: Optional[str],
+    ) -> List[Tuple[str, str, str, Optional[str]]]:
+        """Devuelve (etiqueta, algoritmo, digest, contraseña o None)."""
+        tables: Dict[str, Dict[str, str]] = {}
+        results = []
+        for position, (user, digest) in enumerate(entries, start=1):
+            label = user or f"Hash {position}"
+            kind = algorithm or self._detect_hash_type(digest)
+            if kind is None:
+                results.append((label, 'desconocido', digest, None))
+                continue
+            if kind not in tables:
+                tables[kind] = {self._hash_value(word, kind): word for word in words}
+            results.append((label, kind, digest, tables[kind].get(digest.lower())))
+        return results
 
     def cmd_crack(self, args: List[str]) -> str:
         """Cracking de hashes reales contra una wordlist virtual."""

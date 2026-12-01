@@ -395,6 +395,41 @@ class SecurityToolTests(unittest.TestCase):
             self.assertIn(f"[{process['pid']}] {name}", output)
         self.assertNotIn("[600] apache2", output)
 
+    def test_john_cracks_real_hashes_and_the_model_shadow(self):
+        sha256_password = hashlib.sha256(b"password").hexdigest()
+        md5_absent = hashlib.md5(b"noestapass").hexdigest()
+        self.run_command(f"echo alice:{sha256_password} > /root/john.txt")
+        self.run_command(f"echo bob:{md5_absent} >> /root/john.txt")
+        output = self.run_command("john /root/john.txt")
+        self.assertIn("password         (alice)", output)
+        self.assertIn("bob: hash no encontrado", output)
+        self.assertIn("1 password hashes cracked (1 of 2)", output)
+        shadow = self.run_command("john /etc/shadow")
+        self.assertIn("toor             (root)", shadow)
+        self.assertIn("kali             (kali)", shadow)
+        self.assertIn("2 password hashes cracked (2 of 2)", shadow)
+
+    def test_hashcat_uses_real_hashes_and_the_given_wordlist(self):
+        digest = hashlib.md5(b"secreta").hexdigest()
+        self.run_command(f"echo secreta > /root/lista.txt")
+        self.run_command(f"echo dave:{digest} > /root/hashcat.txt")
+        output = self.run_command("hashcat -m 0 /root/hashcat.txt /root/lista.txt")
+        self.assertIn(f"{digest}:secreta", output)
+        self.assertIn("Recovered........: 1/1 (100.0%) Digests", output)
+        self.assertIn("Status...........: Cracked", output)
+        missed = self.run_command("hashcat -m 0 /root/hashcat.txt")
+        self.assertIn("Recovered........: 0/1 (0.0%) Digests", missed)
+        self.assertNotIn("secreta", missed)
+
+    def test_john_and_hashcat_reject_missing_files(self):
+        self.assertIn("no se encontró el archivo de hashes", self.run_command("john /no-existe.txt"))
+        self.assertIn("no se encontró el archivo de hashes", self.run_command("hashcat -m 0 /no-existe.txt"))
+        self.assertIn(
+            "no se encontró el archivo de wordlist",
+            self.run_command("hashcat -m 0 /etc/shadow /no-existe.txt"),
+        )
+        self.assertIn("modo no soportado", self.run_command("hashcat -m 9999 /etc/shadow"))
+
     def test_exploit_only_succeeds_on_open_ports(self):
         success = self.run_command("exploit log4shell")
         self.assertIn("CVE-2021-44228", success)
