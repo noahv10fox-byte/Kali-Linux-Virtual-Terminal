@@ -581,6 +581,7 @@ class KaliLinuxVM:
         self.filesystem = VirtualFileSystem()
         self.processes = self._initialize_processes()
         self.network_interfaces = self._initialize_network()
+        self.wifi_networks = self._initialize_wifi()
         self.users = {
             'root': {'password': 'toor', 'uid': 0, 'gid': 0, 'home': '/root'},
             'kali': {'password': 'kali', 'uid': 1000, 'gid': 1000, 'home': '/home/kali'},
@@ -640,6 +641,82 @@ class KaliLinuxVM:
             },
         }
     
+    def _initialize_wifi(self) -> List[Dict[str, Any]]:
+        """Inicializa las redes WiFi visibles desde wlan0 y sus estaciones."""
+        return [
+            {
+                'ssid': 'Casa-Gomez',
+                'bssid': 'AA:BB:CC:DD:EE:FF',
+                'channel': 11,
+                'encryption': 'WPA2',
+                'cipher': 'CCMP',
+                'auth': 'PSK',
+                'mb': 54,
+                'pwr': -25,
+                'beacons': 100,
+                'data': 500,
+                'data_per_sec': 2,
+                'password': 'letmein',
+                'stations': [
+                    {
+                        'mac': 'AA:BB:CC:DD:EE:01',
+                        'pwr': -30,
+                        'rate': '54 Mbps',
+                        'lost': 0,
+                        'frames': 1234,
+                        'probe': '',
+                    },
+                    {
+                        'mac': 'AA:BB:CC:DD:EE:02',
+                        'pwr': -45,
+                        'rate': '24 Mbps',
+                        'lost': 5,
+                        'frames': 567,
+                        'probe': 'Google',
+                    },
+                ],
+            },
+            {
+                'ssid': 'Oficina-Piso2',
+                'bssid': '11:22:33:44:55:66',
+                'channel': 6,
+                'encryption': 'WPA2',
+                'cipher': 'CCMP',
+                'auth': 'PSK',
+                'mb': 54,
+                'pwr': -42,
+                'beacons': 50,
+                'data': 250,
+                'data_per_sec': 1,
+                'password': 'OfiCina-2019!',
+                'stations': [
+                    {
+                        'mac': '11:22:33:44:55:01',
+                        'pwr': -40,
+                        'rate': '48 Mbps',
+                        'lost': 2,
+                        'frames': 890,
+                        'probe': 'Oficina-Piso2',
+                    },
+                ],
+            },
+            {
+                'ssid': 'Cafeteria-Libre',
+                'bssid': 'FF:EE:DD:CC:BB:AA',
+                'channel': 1,
+                'encryption': 'OPN',
+                'cipher': '',
+                'auth': 'OPN',
+                'mb': 54,
+                'pwr': -55,
+                'beacons': 30,
+                'data': 100,
+                'data_per_sec': 0,
+                'password': None,
+                'stations': [],
+            },
+        ]
+
     def _initialize_env(self) -> Dict[str, str]:
         """Inicializa variables de entorno"""
         return {
@@ -2285,33 +2362,173 @@ msf > """
         output += "Session completed.\n"
         return output
 
+    def _parse_aircrack_args(self, args: List[str]) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Valida -b/-w y deja el archivo de captura como argumento posicional."""
+        usage = "uso: aircrack-ng [-b BSSID] [-w wordlist] [archivo_captura]"
+        bssid = None
+        wordlist = '/usr/share/wordlists/passwords.txt'
+        capture = None
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token in ('-b', '--bssid', '-w', '--wordlist', '-e', '--essid'):
+                if index + 1 >= len(args):
+                    return {}, f"aircrack-ng: falta el valor de {token}\n{usage}"
+                value = args[index + 1]
+                if token in ('-b', '--bssid'):
+                    bssid = value
+                elif token in ('-w', '--wordlist'):
+                    wordlist = value
+                index += 2
+                continue
+            if token.startswith('-'):
+                index += 1
+                continue
+            capture = token
+            index += 1
+        return {'bssid': bssid, 'wordlist': wordlist, 'capture': capture}, None
+
+    def _select_wifi_network(self, bssid: Optional[str]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        """Elige la red indicada por BSSID o la primera red cifrada."""
+        networks = self.vm.wifi_networks
+        if bssid is not None:
+            for network in networks:
+                if network['bssid'].lower() == bssid.lower():
+                    return network, None
+            return None, f"[!] BSSID no encontrada: {bssid}"
+        for network in networks:
+            if network['encryption'] != 'OPN':
+                return network, None
+        return None, "[!] No hay redes cifradas en el modelo WiFi"
+
+    @staticmethod
+    def _wpa_hex_block(data: bytes) -> str:
+        """Formatea bytes como el volcado hexadecimal de aircrack-ng."""
+        lines = []
+        for offset in range(0, len(data), 16):
+            chunk = data[offset:offset + 16]
+            lines.append('                        ' + ' '.join(f'{byte:02X}' for byte in chunk))
+        return '\n'.join(lines)
+
     def cmd_aircrack_ng(self, args: List[str]) -> str:
-        """Suite de cracking WiFi"""
+        """Recupera la clave de una red del modelo WiFi con una wordlist."""
         if not args:
-            return "uso: aircrack-ng [archivo_captura] [opciones]"
-        
-        output = f"\nAircrack-ng 1.7\n\n"
-        output += f"[00:00:00] 0/9822 keys tested (0.00 k/s)\n\n"
-        output += f"                       KEY FOUND! [ D0:3F:F0:0D:67:F0:0F:2F:5F:C2:73:32:32:32:32:32 ]\n\n"
-        output += f"Master Key            : D3 CF 0D 67 F0 0F 2F 5F C2 73 32 32 32 32 32 32\n"
-        output += f"                        4C 2B 5C 7A 8F 1E 3D 4E 5F 6G 7H 8I 9J 0K 1L 2M\n"
-        output += f"                        3N 4O 5P 6Q 7R 8S 9T 0U 1V 2W 3X 4Y 5Z 6A 7B 8C\n"
-        output += f"Transient Key         : F1 F2 F3 F4 F5 F6 F7 F8 F9 FA FB FC FD FE FF 00\n"
-        output += f"                        01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F 10\n\n"
-        output += f"EAPOL HMAC            : 12 34 56 78 9A BC DE F0 12 34 56 78 9A BC DE F0\n"
+            usage = "uso: aircrack-ng [-b BSSID] [-w wordlist] [archivo_captura]"
+            visible = ', '.join(f"{network['ssid']} ({network['bssid']})" for network in self.vm.wifi_networks)
+            return f"{usage}\nRedes visibles: {visible}"
+
+        parsed, error = self._parse_aircrack_args(args)
+        if error:
+            return error
+        network, error = self._select_wifi_network(parsed['bssid'])
+        if error:
+            return error
+        if network['encryption'] == 'OPN':
+            return f"[+] {network['ssid']} ({network['bssid']}) está abierta: no requiere clave"
+
+        entries, error = self._read_wordlist(parsed['wordlist'], 'wordlist', 'aircrack-ng')
+        if error:
+            return error
+
+        tested = 0
+        password = None
+        for index, entry in enumerate(entries, start=1):
+            tested = index
+            if entry == network['password']:
+                password = entry
+                break
+
+        output = "\nAircrack-ng 1.7\n\n"
+        if password is None:
+            output += f"[00:00:{tested:02d}] {tested}/{len(entries)} keys tested\n\n"
+            output += f"[!] Passphrase not in dictionary para {network['ssid']} ({network['bssid']})\n"
+            return output
+
+        output += f"[00:00:{tested:02d}] {tested}/{len(entries)} keys tested ({tested * 1000:.2f} k/s)\n\n"
+        output += f"      KEY FOUND! [ {password} ]\n\n"
+        output += f"      SSID: {network['ssid']}\n"
+        output += f"      BSSID: {network['bssid']}\n\n"
+        master = hashlib.pbkdf2_hmac(
+            'sha1', password.encode('utf-8'), network['ssid'].encode('utf-8'), 4096, 32
+        )
+        transient = hashlib.sha256(master + network['bssid'].encode('utf-8')).digest()
+        eapol = hashlib.sha1(network['bssid'].encode('utf-8') + master).digest()
+        output += f"Master Key            : {self._wpa_hex_block(master)}\n"
+        output += f"Transient Key         : {self._wpa_hex_block(transient)}\n"
+        output += "EAPOL HMAC            : " + ':'.join(f'{byte:02X}' for byte in eapol) + "\n"
         return output
-    
+
+    def _parse_airodump_args(self, args: List[str]) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Valida interfaz, canal y BSSID del monitor."""
+        usage = "uso: airodump-ng [interfaz] [-c canal] [--bssid BSSID]"
+        interface = 'wlan0'
+        channel = None
+        bssid = None
+        invalid_channel = None
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token in ('-c', '--channel', '--bssid', '-b'):
+                if index + 1 >= len(args):
+                    return {}, f"airodump-ng: falta el valor de {token}\n{usage}"
+                value = args[index + 1]
+                if token in ('-c', '--channel'):
+                    try:
+                        channel = int(value)
+                    except ValueError:
+                        invalid_channel = value
+                else:
+                    bssid = value
+                index += 2
+                continue
+            if token.startswith('-'):
+                index += 1
+                continue
+            interface = token
+            index += 1
+        if invalid_channel is not None:
+            return {}, f"airodump-ng: canal inválido: {invalid_channel}"
+        return {'interface': interface, 'channel': channel, 'bssid': bssid}, None
+
     def cmd_airodump_ng(self, args: List[str]) -> str:
-        """Monitor de redes WiFi"""
-        output = f"\n BSSID              PWR  Beacons    #Data, #/s  CH   MB   ENC CIPHER  AUTH\n"
-        output += f" AA:BB:CC:DD:EE:FF  -25       100      500    2  11  54   WPA2 CCMP   PSK\n"
-        output += f" 11:22:33:44:55:66  -42        50      250    1   6  54   WPA2 CCMP   PSK\n"
-        output += f" FF:EE:DD:CC:BB:AA  -55        30      100    0   1  54   WPA  TKIP   PSK\n\n"
-        output += f" BSSID              STATION            PWR   Rate    Lost    Frames  Probes\n"
-        output += f" AA:BB:CC:DD:EE:FF  AA:BB:CC:DD:EE:01  -30   54 Mbps   0       1234\n"
-        output += f" AA:BB:CC:DD:EE:FF  AA:BB:CC:DD:EE:02  -45   24 Mbps   5        567    Google\n"
+        """Monitor de redes WiFi del modelo, filtrable por canal y BSSID."""
+        parsed, error = self._parse_airodump_args(args)
+        if error:
+            return error
+        if parsed['interface'] not in self.vm.network_interfaces:
+            return f"airodump-ng: interfaz no encontrada: {parsed['interface']}"
+
+        networks = list(self.vm.wifi_networks)
+        if parsed['channel'] is not None:
+            networks = [network for network in networks if network['channel'] == parsed['channel']]
+        if parsed['bssid'] is not None:
+            networks = [
+                network for network in networks
+                if network['bssid'].lower() == parsed['bssid'].lower()
+            ]
+
+        output = "\n BSSID              PWR  Beacons    #Data, #/s  CH   MB   ENC CIPHER  AUTH  ESSID\n"
+        for network in networks:
+            output += (
+                f" {network['bssid']}  {network['pwr']:>3} {network['beacons']:>8} "
+                f"{network['data']:>7} {network['data_per_sec']:>3} {network['channel']:>3} "
+                f"{network['mb']:>4}  {network['encryption']:<4} {network['cipher']:<5} "
+                f"{network['auth']:<4} {network['ssid']}\n"
+            )
+
+        output += "\n BSSID              STATION            PWR   Rate    Lost    Frames  Probes\n"
+        stations = 0
+        for network in networks:
+            for station in network['stations']:
+                stations += 1
+                output += (
+                    f" {network['bssid']}  {station['mac']}  {station['pwr']:>3}   "
+                    f"{station['rate']:<8} {station['lost']:>4} {station['frames']:>8}  "
+                    f"{station['probe']}\n"
+                )
+        output += f"\n[*] {len(networks)} redes, {stations} estaciones (interfaz {parsed['interface']})\n"
         return output
-    
+
     def cmd_aireplay_ng(self, args: List[str]) -> str:
         """Inyector de paquetes WiFi"""
         output = f"\naireplay-ng 1.7 - (C) 2007-2021\n"

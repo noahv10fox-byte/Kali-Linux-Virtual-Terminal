@@ -547,6 +547,73 @@ class SecurityToolTests(unittest.TestCase):
         self.assertIn("Hardening index: 40/100", first)
         self.assertNotIn("Score:", first)
 
+    def test_airodump_ng_lists_the_wifi_model(self):
+        output = self.run_command("airodump-ng")
+        self.assertIn("Casa-Gomez", output)
+        self.assertIn("AA:BB:CC:DD:EE:FF", output)
+        self.assertIn("AA:BB:CC:DD:EE:01", output)
+        self.assertIn("Oficina-Piso2", output)
+        self.assertIn("Cafeteria-Libre", output)
+        self.assertIn("3 redes, 3 estaciones", output)
+        channel = self.run_command("airodump-ng wlan0 -c 6")
+        self.assertIn("Oficina-Piso2", channel)
+        self.assertNotIn("Casa-Gomez", channel)
+        self.assertIn("1 redes, 1 estaciones", channel)
+        self.assertIn("interfaz no encontrada", self.run_command("airodump-ng wlan9"))
+        self.assertIn("canal inválido", self.run_command("airodump-ng wlan0 -c once"))
+
+    def test_aircrack_ng_cracks_the_modelled_network(self):
+        self.run_command("echo incorrecta > /root/wifi.txt")
+        self.run_command("echo letmein >> /root/wifi.txt")
+        output = self.run_command("aircrack-ng -b AA:BB:CC:DD:EE:FF -w /root/wifi.txt captura.cap")
+        self.assertIn("SSID: Casa-Gomez", output)
+        self.assertIn("BSSID: AA:BB:CC:DD:EE:FF", output)
+        self.assertIn("KEY FOUND! [ letmein ]", output)
+        self.assertIn("2/2 keys tested", output)
+        self.assertIn("Master Key", output)
+        office = self.run_command("aircrack-ng -b 11:22:33:44:55:66 -w /root/wifi.txt")
+        self.assertIn("Passphrase not in dictionary", office)
+        self.assertNotIn("KEY FOUND", office)
+        self.assertIn(
+            "BSSID no encontrada",
+            self.run_command("aircrack-ng -b ZZ:BB:CC:DD:EE:FF -w /root/wifi.txt"),
+        )
+        self.assertIn(
+            "está abierta",
+            self.run_command("aircrack-ng -b FF:EE:DD:CC:BB:AA -w /root/wifi.txt"),
+        )
+        self.run_command("touch /root/vacio.txt")
+        self.assertIn(
+            "el archivo de wordlist está vacío",
+            self.run_command("aircrack-ng -b AA:BB:CC:DD:EE:FF -w /root/vacio.txt"),
+        )
+
+    def test_wifi_tools_read_the_vm_wifi_model(self):
+        self.shell.vm.wifi_networks.append({
+            'ssid': 'Nueva-Red',
+            'bssid': '99:88:77:66:55:44',
+            'channel': 3,
+            'encryption': 'WPA2',
+            'cipher': 'CCMP',
+            'auth': 'PSK',
+            'mb': 54,
+            'pwr': -60,
+            'beacons': 10,
+            'data': 20,
+            'data_per_sec': 0,
+            'password': 'clave-nueva',
+            'stations': [],
+        })
+        listing = self.run_command("airodump-ng --bssid 99:88:77:66:55:44")
+        self.assertIn("Nueva-Red", listing)
+        self.assertNotIn("Casa-Gomez", listing)
+        self.assertIn("1 redes, 0 estaciones", listing)
+        self.run_command("echo otra > /root/nueva.txt")
+        self.run_command("echo clave-nueva >> /root/nueva.txt")
+        cracked = self.run_command("aircrack-ng -b 99:88:77:66:55:44 -w /root/nueva.txt")
+        self.assertIn("KEY FOUND! [ clave-nueva ]", cracked)
+        self.assertIn("2/2 keys tested", cracked)
+
     def test_exploit_only_succeeds_on_open_ports(self):
         success = self.run_command("exploit log4shell")
         self.assertIn("CVE-2021-44228", success)
