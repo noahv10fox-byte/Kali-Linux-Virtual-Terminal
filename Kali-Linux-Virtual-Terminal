@@ -993,14 +993,15 @@ COMANDOS DE RED:
 HERRAMIENTAS DE SEGURIDAD:
   nmap                - Escaneo de puertos y detección de servicios
   metasploit          - Framework de penetración
-  sqlmap              - Inyección SQL automática
+  sqlmap              - Inyección SQL: -u [URL] [-p parámetro] [--params archivo] [--dbs|--users|--passwords]
   burpsuite           - Scanner web
   hydra               - Ataque de fuerza bruta
   hashcat             - Cracking de contraseñas GPU
   john                - Cracking de hashes
-  aircrack-ng         - Crack de WiFi
+  aircrack-ng         - Crack de WiFi: [-b BSSID] [-w wordlist] [archivo_captura]
+  airodump-ng         - Monitor WiFi: [interfaz] [-c canal] [--bssid BSSID]
   wireshark           - Analizador de protocolos
-  nikto               - Scanner de vulnerabilidades web
+  nikto               - Scanner web: -h [host|URL] [-p puerto] [-w wordlist]
   gobuster            - Enumeración de directorios
   wpscan              - Scanner de WordPress
   lynis               - Auditoría de seguridad

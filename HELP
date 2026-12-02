@@ -44,7 +44,7 @@ nmap - Port scanning and service discovery
 
 Metasploit - Penetration analysis framework
 
-sqlmap - Automated SQL injection
+sqlmap - Automated SQL injection: -u [URL] [-p parameter] [--params file] [--dbs|--users|--passwords]
 
 Burp Suite - Web scanner
 
@@ -54,11 +54,12 @@ hashcat - GPU password cracking
 
 john - Hash cracking
 
-aircrack-ng - WiFi cracking
+aircrack-ng - WiFi cracking: [-b BSSID] [-w wordlist] [capture_file]
+airodump-ng - WiFi monitor: [interface] [-c channel] [--bssid BSSID]
 
 Wireshark - Protocol analyzer
 
-nikto - Web vulnerability scanner
+nikto - Web vulnerability scanner: -h [host|URL] [-p port] [-w wordlist]
 
 gobuster - Directory enumeration
 

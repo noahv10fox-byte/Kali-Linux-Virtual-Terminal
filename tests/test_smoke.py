@@ -482,6 +482,13 @@ class SecurityToolTests(unittest.TestCase):
         missing = self.run_command("sqlmap -u http://localhost/item.php --params /no-existe.txt")
         self.assertIn("no se encontró el archivo de parámetros", missing)
 
+    def test_help_lists_the_current_tool_syntax(self):
+        output = self.run_command("help")
+        self.assertIn("nikto               - Scanner web: -h [host|URL] [-p puerto] [-w wordlist]", output)
+        self.assertIn("sqlmap              - Inyección SQL: -u [URL]", output)
+        self.assertIn("aircrack-ng         - Crack de WiFi: [-b BSSID] [-w wordlist]", output)
+        self.assertIn("airodump-ng         - Monitor WiFi: [interfaz] [-c canal]", output)
+
     def test_nikto_uses_the_host_profile_and_the_route_wordlist(self):
         self.run_command("echo admin > /root/rutas.txt")
         self.run_command("echo config >> /root/rutas.txt")
